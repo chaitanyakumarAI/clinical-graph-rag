@@ -20,9 +20,12 @@ import unicodedata
 from typing import List, Dict, Tuple
 from rapidfuzz import fuzz, process as rfprocess
 
+from domains import get_domain
 from ingestion.entity_extractor import ExtractedEntity, ExtractedRelation, ExtractionResult
 
 # ── Abbreviation table ────────────────────────────────────────────────────────
+# Each domain pack has its own (domains/<name>.py: ABBREVIATIONS). This copy of
+# the medical table is kept for callers that import ABBREV_MAP directly.
 ABBREV_MAP: Dict[str, str] = {
     "t2dm":   "Type 2 Diabetes",
     "dm2":    "Type 2 Diabetes",
@@ -62,8 +65,9 @@ def normalize_name(name: str) -> str:
     name = name.strip().strip(".,;:()[]")
     name = re.sub(r"\s+", " ", name)
     lower = name.lower()
-    if lower in ABBREV_MAP:
-        return ABBREV_MAP[lower]
+    abbreviations = get_domain().abbreviations
+    if lower in abbreviations:
+        return abbreviations[lower]
     words = name.split()
     if len(words) == 1 and name.isupper() and len(name) <= 6:
         return name  # keep short acronyms: AMPK, EGFR, etc.

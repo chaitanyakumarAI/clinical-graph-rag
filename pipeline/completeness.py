@@ -24,24 +24,22 @@ from typing import List
 from pydantic import BaseModel, field_validator
 
 from llm import RateLimitExhausted, chat_json
+from domains import get_domain
+
+_PROMPT_ALIASES = {'SYSTEM_PROMPT': 'completeness_system'}
+
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
 
 MAX_PARTS         = 4   # parts the checker may list
 MAX_REPAIR_PARTS  = 2   # missing parts we re-retrieve for
 
-SYSTEM_PROMPT = """You check whether an answer fully addresses a medical question.
-
-1. Split the QUESTION into the distinct things it asks for ("parts"). A simple
-   question has one part. "Which X interact with Y, and what happens?" has two:
-   which X interact with Y; what the effect of the interaction is.
-   If SUB-QUESTIONS are given, use them as the parts.
-2. For each part, decide if the ANSWER addresses it with specific information.
-   A part is NOT covered if the answer skips it, only hints at it, or says the
-   sources lack that information.
-
-Judge coverage only — not whether the answer is medically correct.
-
-Return ONLY JSON:
-{"parts": [{"part": "short self-contained search query for this part", "covered": true}]}"""
+# SYSTEM_PROMPT: moved to the domain pack (domains/<name>.py)
 
 
 class PartCoverage(BaseModel):
@@ -101,7 +99,7 @@ def check_coverage(
     user += f"\nANSWER:\n{answer}"
 
     try:
-        data = chat_json(SYSTEM_PROMPT, user, provider=provider, max_tokens=400)
+        data = chat_json(get_domain().prompts.completeness_system, user, provider=provider, max_tokens=400)
         report = CoverageReport(parts=data.get("parts"))
     except RateLimitExhausted:
         raise

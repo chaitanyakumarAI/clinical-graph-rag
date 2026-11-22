@@ -3,7 +3,10 @@ graph/document_registry.py
 Phase 6 — Track all ingested documents to prevent duplicate processing.
 
 Each ingested PDF gets a Document node in Neo4j:
-  {:Document {sha256, filename, ingested_at, page_count, entity_count, relation_count}}
+  {:Document {sha256, filename, domain, ingested_at, page_count, entity_count, relation_count}}
+
+`domain` is the domain pack the document was ingested under. Documents from
+before domains existed have none and count as "medical" (LEGACY_DOMAIN).
 
 The /ingest endpoint checks this before processing — if the same file has
 already been ingested (same SHA-256), it returns immediately without re-processing.
@@ -12,7 +15,9 @@ already been ingested (same SHA-256), it returns immediately without re-processi
 from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
-from typing import Dict, TYPE_CHECKING
+from typing import Dict, Optional, TYPE_CHECKING
+
+from domains import get_domain
 
 if TYPE_CHECKING:
     from graph.neo4j_client import Neo4jClient
@@ -21,6 +26,10 @@ if TYPE_CHECKING:
 def compute_sha256(file_bytes: bytes) -> str:
     """Compute SHA-256 hash of file bytes."""
     return hashlib.sha256(file_bytes).hexdigest()
+
+
+# Documents ingested before domain packs existed were all medical
+LEGACY_DOMAIN = "medical"
 
 
 def is_already_ingested(sha256: str, client: "Neo4jClient") -> bool:
@@ -32,6 +41,16 @@ def is_already_ingested(sha256: str, client: "Neo4jClient") -> bool:
         {"sha256": sha256},
     )
     return bool(rows)
+
+
+def document_domain(sha256: str, client: "Neo4jClient") -> Optional[str]:
+    """The domain a document was ingested under, or None if it is unknown."""
+    rows = client.run_query(
+        "MATCH (d:Document {sha256: $sha256}) "
+        "RETURN coalesce(d.domain, $legacy) AS domain LIMIT 1",
+        {"sha256": sha256, "legacy": LEGACY_DOMAIN},
+    )
+    return rows[0]["domain"] if rows else None
 
 
 def register_document(
@@ -48,9 +67,11 @@ def register_document(
     Returns the document metadata dict.
     """
     ingested_at = datetime.now(timezone.utc).isoformat()
+    domain      = get_domain().name
     cypher = """
     MERGE (d:Document {sha256: $sha256})
     SET d.filename       = $filename,
+        d.domain         = $domain,
         d.ingested_at    = $ingested_at,
         d.page_count     = $page_count,
         d.entity_count   = $entity_count,
@@ -61,6 +82,7 @@ def register_document(
     client.run_query(cypher, {
         "sha256":         sha256,
         "filename":       filename,
+        "domain":         domain,
         "ingested_at":    ingested_at,
         "page_count":     page_count,
         "entity_count":   entity_count,
@@ -70,6 +92,7 @@ def register_document(
     return {
         "sha256":         sha256,
         "filename":       filename,
+        "domain":         domain,
         "ingested_at":    ingested_at,
         "page_count":     page_count,
         "entity_count":   entity_count,
@@ -78,11 +101,12 @@ def register_document(
 
 
 def list_documents(client: "Neo4jClient") -> list:
-    """Return all properly-registered documents (sha256-keyed nodes only)."""
+    """Registered documents (sha256-keyed nodes only) of the active domain."""
     return client.run_query(
         """
         MATCH (d:Document)
         WHERE d.sha256 IS NOT NULL
+          AND coalesce(d.domain, $legacy) = $domain
         RETURN d.filename    AS filename,
                d.sha256      AS sha256,
                d.ingested_at AS ingested_at,
@@ -91,7 +115,8 @@ def list_documents(client: "Neo4jClient") -> list:
                d.relation_count AS relations,
                'ingested'    AS status
         ORDER BY d.ingested_at DESC
-        """
+        """,
+        {"domain": get_domain().name, "legacy": LEGACY_DOMAIN},
     )
 
 

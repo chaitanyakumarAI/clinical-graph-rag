@@ -9,8 +9,15 @@ Enhancements integrated:
   Phase 5: Qdrant-first retrieval ordering + chunk-entity enrichment
   Phase 6: document registry (SHA-256 dedup), /documents endpoint
 
+Domains:
+  Every request runs in one domain pack (domains/): devices (default) or
+  medical. Pick it per request with the X-Domain header or ?domain=, or for the
+  whole server with the DOMAIN environment variable.
+
 Endpoints:
-  POST /query          → Ask a medical question (full hybrid pipeline)
+  GET  /domains        → Available domains and the default
+  GET  /domain         → The active domain's types, colours and example questions
+  POST /query          → Ask a question (full hybrid pipeline)
   POST /ingest         → Upload + ingest a PDF
   GET  /documents      → List all ingested documents
   GET  /graph/explore  → Browse Neo4j graph nodes + edges
@@ -28,7 +35,7 @@ from typing import List, Optional, Dict
 
 import neo4j.exceptions
 import openai
-from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,7 +45,8 @@ from dotenv import load_dotenv
 load_dotenv()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from graph.neo4j_client         import Neo4jClient, NODE_LABELS
+from domains                    import DOMAINS, UnknownDomain, get_domain, resolve_name, set_active, use_domain
+from graph.neo4j_client         import Neo4jClient, node_labels
 from llm                        import RateLimitExhausted
 from pipeline.query_planner     import plan_query
 from pipeline.query_rewriter    import rewrite_query, no_rewrite
@@ -50,14 +58,30 @@ from pipeline.generator         import generate_answer
 from pipeline.completeness      import MAX_REPAIR_PARTS, check_coverage, should_check
 from vector.qdrant_client       import VectorStoreUnavailable
 
+async def select_domain(request: Request) -> str:
+    """
+    Make the requested domain active for this request (X-Domain header or
+    ?domain=, else DOMAIN / the default). Async on purpose: it runs in the
+    request's own context, which FastAPI copies into the worker thread of a
+    sync endpoint, so pipeline code sees it through get_domain().
+    """
+    name = request.headers.get("x-domain") or request.query_params.get("domain")
+    try:
+        return set_active(name)
+    except UnknownDomain as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 app = FastAPI(
-    title="Medical Graph RAG API",
+    title="Graph RAG API",
     description=(
-        "Production-grade Hybrid Graph + Vector RAG for multi-hop medical question answering. "
-        "Combines Neo4j knowledge graph with Qdrant semantic search, GDS algorithms, "
+        "Hybrid Graph + Vector RAG for multi-hop question answering over PDFs, "
+        "with pluggable domains (device troubleshooting, medical). "
+        "Combines a Neo4j knowledge graph with Qdrant semantic search, GDS algorithms, "
         "dynamic Cypher generation, and complete provenance tracking."
     ),
-    version="2.0.0",
+    version="2.1.0",
+    dependencies=[Depends(select_domain)],
 )
 
 app.add_middleware(
@@ -154,6 +178,7 @@ class QueryRequest(BaseModel):
 
 
 class QueryResponse(BaseModel):
+    domain:              str              # domain pack the question was answered in
     question:            str
     rewritten_query:     str              # what retrieval actually searched for
     sub_queries:         List[str]        # extra searches for multi-part questions
@@ -189,9 +214,25 @@ def health():
     try:
         neo4j  = get_neo4j()
         status = neo4j.verify_connection()
-        return {"status": "ok", "neo4j": status, "version": "2.0.0"}
+        return {"status": "ok", "neo4j": status, "version": "2.1.0", "domain": get_domain().name}
     except Exception as e:
         return {"status": "degraded", "error": str(e)}
+
+
+@app.get("/domains")
+def list_domains():
+    """Every available domain, and the one used when a request names none."""
+    return {
+        "default": resolve_name(None),
+        "domains": [{"name": p.name, "title": p.title, "subject": p.subject}
+                    for p in DOMAINS.values()],
+    }
+
+
+@app.get("/domain")
+def active_domain():
+    """The active domain's UI configuration: entity types, colours, shapes, examples."""
+    return get_domain().ui_config()
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -396,6 +437,7 @@ def query(req: QueryRequest):
             provenance.append(prov_entry)
 
     return QueryResponse(
+        domain              = get_domain().name,
         question            = req.question,
         rewritten_query     = rewrite.rewritten,
         sub_queries         = rewrite.sub_queries,
@@ -518,7 +560,7 @@ def ingest(
     provider:     str        = Query("auto", description="LLM provider: auto, gemini, groq, openai, ollama"),
     chunk_tokens: int        = Query(512, ge=128, le=4096,
                                      description="Chunk size in tokens. 1024 halves the LLM calls for long PDFs"),
-    link_ids:     bool       = Query(False,  description="Phase 2: link UMLS/MeSH/RxNorm IDs"),
+    link_ids:     bool       = Query(False,  description="Phase 2: link UMLS/MeSH/RxNorm IDs (medical domain only)"),
     valid_from:   str        = Query("",     description="Phase 2: ISO date validity start"),
     valid_until:  str        = Query("",     description="Phase 2: ISO date validity end"),
 ):
@@ -539,13 +581,16 @@ def ingest(
     neo4j        = get_neo4j()
 
     # Phase 6: check document registry for duplicate
-    from graph.document_registry import is_already_ingested, register_document
-    if is_already_ingested(sha256, neo4j):
+    from graph.document_registry import document_domain, register_document
+    existing_domain = document_domain(sha256, neo4j)
+    if existing_domain:
+        where = "" if existing_domain == get_domain().name else f" in the {existing_domain} domain"
         return {
             "status":   "already_ingested",
             "file":     file.filename,
             "sha256":   sha256[:16] + "…",
-            "message":  "This exact file has already been processed. Skipping.",
+            "domain":   existing_domain,
+            "message":  f"This exact file has already been processed{where}. Skipping.",
         }
 
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
@@ -569,8 +614,8 @@ def ingest(
         entities, relations = deduplicate(results)
         chunks              = embed_chunks(chunks)
 
-        # Phase 2: optional identifier linking
-        if link_ids:
+        # Phase 2: optional identifier linking (only domains that support it)
+        if link_ids and "id_linking" in get_domain().features:
             try:
                 from ingestion.identifier_linker import link_identifiers
                 entities = link_identifiers(entities, verbose=False)
@@ -618,6 +663,7 @@ def ingest(
         latency = (time.time() - t0) * 1000
         return {
             "status":    "ok",
+            "domain":    get_domain().name,
             "file":      file.filename,
             "sha256":    sha256[:16] + "…",
             "pages":     len(pages),
@@ -659,10 +705,12 @@ def delete_document(sha256: str):
 
     Entity/Relationship nodes shared with other documents are preserved.
     """
-    from graph.document_registry import delete_document as _delete_neo4j
+    from graph.document_registry import delete_document as _delete_neo4j, document_domain
     from vector.qdrant_client import QdrantStore
 
     neo4j = get_neo4j()
+    # Delete from the collection of the domain the document belongs to
+    doc_domain = document_domain(sha256, neo4j) or get_domain().name
 
     # Qdrant points are tagged with the chunk "source" (the temp-file name used
     # at upload time), not the original filename — collect those before the
@@ -686,7 +734,8 @@ def delete_document(sha256: str):
     # Step 2: purge Qdrant embeddings for this document
     qdrant_deleted = 0
     try:
-        store = QdrantStore()
+        with use_domain(doc_domain):
+            store = QdrantStore()
         for source in chunk_sources or [filename]:
             qdrant_deleted += store.delete_by_source(source)
     except Exception as e:
@@ -724,7 +773,8 @@ def graph_explore(
 ):
     """Browse graph nodes and their direct relationships."""
     # Unknown labels get a clear 400 instead of an empty graph.
-    allowed_labels = NODE_LABELS + ["Document", "Chunk", "Evidence"]
+    entity_labels  = node_labels()
+    allowed_labels = entity_labels + ["Document", "Chunk", "Evidence"]
     if label and label not in allowed_labels:
         raise HTTPException(status_code=400,
                             detail=f"Unknown label '{label}'. Valid: {', '.join(allowed_labels)}")
@@ -732,7 +782,7 @@ def graph_explore(
 
     # Only named entity nodes are drawn. Chunk/Document/Evidence nodes have no
     # `name`, so without this filter they used up the node budget for nothing.
-    labels      = [label] if label else NODE_LABELS
+    labels      = [label] if label else entity_labels
     conf_filter = "AND n.confidence >= $min_conf" if min_conf > 0 else ""
     nodes = neo4j.run_query(
         "MATCH (n) WHERE n.name IS NOT NULL AND any(l IN labels(n) WHERE l IN $labels) "
@@ -758,7 +808,7 @@ def graph_explore(
                r.page_numbers AS pages, r.sources AS sources
         LIMIT $edge_limit
         """,
-        {"names": names, "entity_labels": NODE_LABELS, "min_conf": min_conf,
+        {"names": names, "entity_labels": entity_labels, "min_conf": min_conf,
          "with_neighbours": bool(label), "edge_limit": limit * 3},
     )
 
@@ -794,12 +844,15 @@ def graph_subgraph(
     if not names:
         return {"nodes": [], "edges": []}
 
-    depth = min(depth, 2)  # cap at 2 hops for performance
+    depth = max(1, min(depth, 2))  # cap at 2 hops for performance
+    # Paths only through this domain's entity nodes (not via Chunk / Evidence
+    # nodes, and never into another domain's graph)
     cypher = f"""
     UNWIND $names AS name
-    MATCH (n {{name: name}})-[r*1..{depth}]-(m)
+    MATCH p = (n {{name: name}})-[*1..{depth}]-(m)
+    WHERE all(x IN nodes(p) WHERE any(l IN labels(x) WHERE l IN $labels))
     WITH collect(DISTINCT n) + collect(DISTINCT m) AS all_nodes,
-         collect(DISTINCT r) AS all_rels
+         collect(relationships(p)) AS all_rels
     UNWIND all_nodes AS node
     WITH collect(DISTINCT {{name: node.name, label: labels(node)[0],
                              confidence: node.confidence, stage: node.stage}}) AS nodes,
@@ -816,7 +869,7 @@ def graph_subgraph(
     RETURN nodes, edges
     """
     try:
-        rows = neo4j.run_query(cypher, {"names": names})
+        rows = neo4j.run_query(cypher, {"names": names, "labels": node_labels()})
         if rows:
             return {"nodes": rows[0].get("nodes", []),
                     "edges": rows[0].get("edges", [])}

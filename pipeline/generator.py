@@ -7,17 +7,19 @@ from __future__ import annotations
 from typing import List, Optional
 
 from llm import chat
+from domains import get_domain
 
-SYSTEM_PROMPT = """You are a precise medical assistant. Answer the question using ONLY the provided context.
+_PROMPT_ALIASES = {'SYSTEM_PROMPT': 'generator_system'}
 
-RULES:
-1. Only use facts explicitly stated in the context. Never add outside knowledge.
-2. Present the answer naturally in clear prose or bullets.
-3. CRITICAL: Do NOT expose graph nodes, relationship names, Cypher, internal IDs, or graph triples in the final answer. Translate all graph relationships into natural language.
-4. Add concise document filename + page citations at the end of each relevant claim or paragraph (e.g., [sample.pdf, p.4]).
-5. If the context does not contain enough information, say: "Insufficient information in the provided sources."
-6. Be concise and clinical. Avoid speculation.
-7. End with a "Sources used:" section listing every unique citation you referenced."""
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
+
+# SYSTEM_PROMPT: moved to the domain pack (domains/<name>.py)
 
 USER_TEMPLATE = """Context:
 {context}
@@ -59,5 +61,5 @@ def generate_answer(
         prompt = prompt.replace("\n\nAnswer (with inline citations):",
                                 PARTS_TEMPLATE.format(parts=parts) +
                                 "\n\nAnswer (with inline citations):")
-    return chat(SYSTEM_PROMPT, prompt, provider=provider,
+    return chat(get_domain().prompts.generator_system, prompt, provider=provider,
                 max_tokens=1024, temperature=0.1)

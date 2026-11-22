@@ -7,13 +7,13 @@ Tier 2 — Fuzzy match            (score ≥ 0.82) — rapidfuzz partial_ratio
 Tier 3 — Embedding similarity   (score ≥ 0.78) — sentence-transformers cosine
 
 Tier 3 activates only when tiers 1+2 both fail, so the common case (exact/fuzzy)
-remains fast. The embedding index is built once from all graph node names and
-cached for the process lifetime.
+remains fast. The name index and embedding index are built once per domain from
+that domain's graph nodes, and cached until invalidate_cache() (after an ingest
+or delete).
 
-Handles medical paraphrases that fuzzy matching misses:
-  "blood thinner"   → Warfarin
-  "high blood sugar"→ Hyperglycemia
-  "sugar disease"   → Type 2 Diabetes Mellitus
+Handles paraphrases that fuzzy matching misses, e.g.
+  medical: "blood thinner"     → Warfarin
+  devices: "won't empty water" → Water does not drain
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from typing import List, Dict, Optional, Tuple
 import numpy as np
 from rapidfuzz import fuzz, process as rfprocess
 
+from domains import get_domain
 from graph.neo4j_client import Neo4jClient
 
 FUZZY_THRESHOLD    = 82    # rapidfuzz partial_ratio threshold (0-100)
@@ -46,9 +47,12 @@ class _EmbeddingLinker:
 
     def _load_model(self):
         if self._model is None:
+            if self._model_name in _models:      # shared by every domain's index
+                self._model = _models[self._model_name]
+                return
             try:
                 from sentence_transformers import SentenceTransformer
-                self._model = SentenceTransformer(self._model_name)
+                self._model = _models[self._model_name] = SentenceTransformer(self._model_name)
                 print(f"[entity_linker] Embedding model '{self._model_name}' loaded")
             except ImportError as e:
                 raise ImportError(
@@ -81,24 +85,36 @@ class _EmbeddingLinker:
         return self._matrix is not None
 
 
-# ── Module-level caches ───────────────────────────────────────────────────────
+# ── Module-level caches (one per domain) ──────────────────────────────────────
 
-_node_cache:   Optional[Dict]    = None   # {lower_name → {name, label, aliases}}
-_embed_linker: _EmbeddingLinker  = _EmbeddingLinker()
-_embed_built:  bool              = False
+_models: Dict[str, object] = {}   # model name → loaded SentenceTransformer
+
+
+class _DomainIndex:
+    def __init__(self):
+        self.nodes:  Optional[Dict]  = None    # {lower_name → {name, label, aliases}}
+        self.embed:  _EmbeddingLinker = _EmbeddingLinker()
+        self.built:  bool            = False
+
+
+_indexes: Dict[str, _DomainIndex] = {}
+
+
+def _index() -> _DomainIndex:
+    return _indexes.setdefault(get_domain().name, _DomainIndex())
 
 
 def _get_all_node_names(client: Neo4jClient) -> Dict[str, Dict]:
-    """Build {lower_name → node_info} from all named Neo4j nodes."""
+    """Build {lower_name → node_info} from the active domain's named nodes."""
     cypher = """
     MATCH (n)
     WHERE n.name IS NOT NULL
-      AND NOT n:Chunk AND NOT n:Document AND NOT n:Evidence
+      AND any(l IN labels(n) WHERE l IN $labels)
     RETURN n.name    AS name,
            labels(n)[0] AS label,
            n.aliases AS aliases
     """
-    rows  = client.run_query(cypher)
+    rows  = client.run_query(cypher, {"labels": list(get_domain().entity_names)})
     index = {}
     for row in rows:
         name    = row["name"]
@@ -111,16 +127,15 @@ def _get_all_node_names(client: Neo4jClient) -> Dict[str, Dict]:
     return index
 
 
-def _ensure_embed_index(node_cache: Dict):
+def _ensure_embed_index(idx: _DomainIndex):
     """Build the embedding index the first time it is needed."""
-    global _embed_built
-    if _embed_built:
+    if idx.built:
         return
     # Use canonical names (de-duplicated from index values)
-    canonical = list({v["name"]: v for v in node_cache.values()}.keys())
+    canonical = list({v["name"]: v for v in idx.nodes.values()}.keys())
     try:
-        _embed_linker.build_index(canonical)
-        _embed_built = True
+        idx.embed.build_index(canonical)
+        idx.built = True
         print(f"[entity_linker] Embedding index built: {len(canonical)} nodes")
     except ImportError as e:
         print(f"[entity_linker] Embedding tier disabled ({e})")
@@ -141,11 +156,11 @@ def link_entities(
         {query_term, neo4j_name, label, score, method}
         Unresolved entities are omitted with a warning.
     """
-    global _node_cache, _embed_built
-
-    if _node_cache is None or refresh_cache:
-        _node_cache  = _get_all_node_names(client)
-        _embed_built = False   # force rebuild when cache refreshes
+    idx = _index()
+    if idx.nodes is None or refresh_cache:
+        idx.nodes = _get_all_node_names(client)
+        idx.built = False   # force rebuild when cache refreshes
+    _node_cache = idx.nodes
 
     linked: List[Dict] = []
 
@@ -176,9 +191,9 @@ def link_entities(
 
         # ── Tier 3: Embedding similarity ─────────────────────────────────────
         try:
-            _ensure_embed_index(_node_cache)
-            if _embed_linker.ready:
-                top = _embed_linker.query(term, top_k=3)
+            _ensure_embed_index(idx)
+            if idx.embed.ready:
+                top = idx.embed.query(term, top_k=3)
                 for cand_name, sim in top:
                     if sim >= EMBED_THRESHOLD:
                         # Map back to canonical entry via the name cache
@@ -211,7 +226,5 @@ def link_entities(
 
 
 def invalidate_cache():
-    """Force rebuild of node name cache and embedding index on next call."""
-    global _node_cache, _embed_built
-    _node_cache  = None
-    _embed_built = False
+    """Force rebuild of every domain's name cache and embedding index on next call."""
+    _indexes.clear()

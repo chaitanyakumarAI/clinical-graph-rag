@@ -6,7 +6,7 @@ Requires GDS plugin: verify with `CALL gds.list()` in Neo4j browser.
 If GDS is not installed, all methods raise GDSUnavailableError.
 
 Supported algorithms:
-  - pagerank()         → influence ranking of biomedical entities
+  - pagerank()         → influence ranking of entities
   - shortest_path()    → connecting path between two entities
   - community()        → Louvain community detection (cluster entities)
   - node_similarity()  → entities similar to a given node
@@ -172,13 +172,21 @@ class GDSClient:
             return [r["name"] for r in rows]
         except Exception:
             # Fallback: use vanilla Cypher shortest path (no GDS needed)
+            # Only through entity nodes of the active domain — not via Chunk /
+            # Evidence nodes, which link every entity mentioned on a page.
+            from domains import get_domain
             fallback = """
-            MATCH path = shortestPath((a {name: $start})-[*1..6]-(b {name: $end}))
+            MATCH (a {name: $start}), (b {name: $end})
+            WHERE any(l IN labels(a) WHERE l IN $labels)
+              AND any(l IN labels(b) WHERE l IN $labels)
+            MATCH path = shortestPath((a)-[*1..6]-(b))
+            WHERE all(n IN nodes(path) WHERE any(l IN labels(n) WHERE l IN $labels))
             RETURN [n IN nodes(path) | n.name] AS names
             LIMIT 1
             """
             rows = self._client.run_query(fallback, {
                 "start": start_name, "end": end_name,
+                "labels": list(get_domain().entity_names),
             })
             return rows[0]["names"] if rows else []
 

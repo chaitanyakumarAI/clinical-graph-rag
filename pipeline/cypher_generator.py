@@ -18,6 +18,17 @@ import re
 from typing import List, Dict, TYPE_CHECKING
 
 from llm import chat_json
+from domains import get_domain
+
+_PROMPT_ALIASES = {'SYSTEM_PROMPT_TEMPLATE': 'cypher_system', 'USER_PROMPT_TEMPLATE': 'cypher_user'}
+
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
 
 if TYPE_CHECKING:
     from graph.neo4j_client import Neo4jClient
@@ -26,46 +37,9 @@ _MAX_HOPS_DEFAULT = 3
 _CONFIDENCE_MIN   = 0.5
 _DEFAULT_LIMIT    = 25
 
-SYSTEM_PROMPT_TEMPLATE = """You are an expert Neo4j Cypher query writer for a biomedical knowledge graph.
+# SYSTEM_PROMPT_TEMPLATE: moved to the domain pack (domains/<name>.py)
 
-GRAPH SCHEMA:
-{schema_text}
-
-RULES (CRITICAL — violating these will cause errors):
-1. Generate ONLY read-only Cypher. Start with MATCH. NEVER use CREATE, DELETE, MERGE, SET, REMOVE.
-2. Always include LIMIT $limit at the end.
-3. Always filter low-confidence edges: WHERE r.confidence > {confidence_min}
-4. Use variable-length paths like [*1..{max_hops}] for multi-hop queries.
-5. Use OPTIONAL MATCH for secondary traversals to avoid empty results.
-6. Return these columns where applicable:
-   - source, relation, target (for path results)
-   - path_text (concatenated path as string)
-   - confidence (edge confidence score)
-   - sources, pages (provenance)
-7. Generate up to 3 candidate queries, from most specific to most general.
-   Return as a JSON array of query strings.
-
-OUTPUT FORMAT:
-{{
-  "queries": [
-    "MATCH (a:Drug {{name: $entity1}})-[r:TREATS]->(b:Disease) WHERE r.confidence > 0.5 RETURN a.name AS source, type(r) AS relation, b.name AS target, r.confidence AS confidence, r.sources AS sources, r.pages AS pages LIMIT $limit",
-    "MATCH (a {{name: $entity1}})-[r]->(b) WHERE r.confidence > 0.5 RETURN a.name AS source, type(r) AS relation, b.name AS target, r.confidence AS confidence LIMIT $limit"
-  ],
-  "explanation": "First query targets drug-disease TREATS relationships; second is a general fallback."
-}}"""
-
-USER_PROMPT_TEMPLATE = """Generate Cypher queries to answer this medical question:
-
-Question: {question}
-
-Entities identified in the question:
-{entities_text}
-
-Route: {route}  (single_hop = 1 relationship; multi_hop = 2-3 relationships)
-
-Generate 1-3 candidate Cypher queries, most specific first, general fallback last.
-Use $entity1, $entity2, $entity3 as parameter placeholders for entity names.
-Always include LIMIT $limit and confidence filters."""
+# USER_PROMPT_TEMPLATE: moved to the domain pack (domains/<name>.py)
 
 
 # ── Safety validator ──────────────────────────────────────────────────────────
@@ -148,12 +122,12 @@ def generate_cypher(
         for e in linked_entities
     ) or "  (no specific entities identified)"
 
-    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
+    system_prompt = get_domain().prompts.cypher_system.format(
         schema_text    = schema_text,
         confidence_min = _CONFIDENCE_MIN,
         max_hops       = max_hops,
     )
-    user_prompt = USER_PROMPT_TEMPLATE.format(
+    user_prompt = get_domain().prompts.cypher_user.format(
         question     = question,
         entities_text = entities_text,
         route        = route,

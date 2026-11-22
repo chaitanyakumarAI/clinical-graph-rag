@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 _CONFIDENCE_THRESHOLD = 0.5
 
 
+def _entity_labels() -> List[str]:
+    """Seeds must carry one of the active domain's labels (domains share one DB)."""
+    from domains import get_domain
+    return list(get_domain().entity_names)
+
+
 # ── Data model ────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -274,6 +280,7 @@ def _intent_aware_subgraph(
     UNWIND $names AS seed_name
     MATCH (seed {{name: seed_name}})-[r:{rel_types}]->(target)
     WHERE r.confidence > $min_conf
+      AND any(l IN labels(seed) WHERE l IN $entity_labels)
       AND NOT target:Chunk AND NOT target:Document AND NOT target:Evidence
       AND (size($target_labels) = 0 OR any(lbl IN labels(target) WHERE lbl IN $target_labels))
     OPTIONAL MATCH (seed)-[:HAS_EVIDENCE]->(ev:Evidence)
@@ -303,7 +310,7 @@ def _intent_aware_subgraph(
     """
 
     rows = client.run_query(targeted_cypher, {
-        "names":           names,
+        "names":           names, "entity_labels": _entity_labels(),
         "min_conf":        _CONFIDENCE_THRESHOLD,
         "target_labels":   target_labels,
         "target_relations": target_relations,
@@ -327,6 +334,7 @@ def _intent_aware_subgraph(
     UNWIND $names AS seed_name
     MATCH (seed {{name: seed_name}})-[r:{rel_types}]->(target)
     WHERE r.confidence > $min_conf
+      AND any(l IN labels(seed) WHERE l IN $entity_labels)
       AND NOT target:Chunk AND NOT target:Document AND NOT target:Evidence
       AND (size($target_labels) = 0 OR any(lbl IN labels(target) WHERE lbl IN $target_labels))
     RETURN DISTINCT
@@ -351,7 +359,7 @@ def _intent_aware_subgraph(
     LIMIT $max_edges
     """
     rows = client.run_query(fallback_cypher, {
-        "names":         names,
+        "names":         names, "entity_labels": _entity_labels(),
         "min_conf":      _CONFIDENCE_THRESHOLD,
         "target_labels": target_labels,
         "max_edges":     max_edges,
@@ -391,6 +399,7 @@ def _induced_subgraph(
         collect_cypher = """
         MATCH (seed)
         WHERE seed.name IN $names
+          AND any(l IN labels(seed) WHERE l IN $entity_labels)
         OPTIONAL MATCH (seed)-[r_seed]-(hop1)
         WHERE r_seed.confidence > $min_conf
           AND NOT hop1:Chunk AND NOT hop1:Document AND NOT hop1:Evidence
@@ -427,6 +436,7 @@ def _induced_subgraph(
         collect_cypher = """
         MATCH (seed)
         WHERE seed.name IN $names
+          AND any(l IN labels(seed) WHERE l IN $entity_labels)
         OPTIONAL MATCH (seed)-[r1]-(hop1)
         WHERE r1.confidence > $min_conf
           AND NOT hop1:Chunk AND NOT hop1:Document AND NOT hop1:Evidence
@@ -466,7 +476,7 @@ def _induced_subgraph(
         """
 
     rows = client.run_query(collect_cypher, {
-        "names":     names,
+        "names":     names, "entity_labels": _entity_labels(),
         "min_conf":  _CONFIDENCE_THRESHOLD,
         "max_edges": max_edges,
     })
@@ -479,9 +489,10 @@ def _fetch_evidence_chunk_ids(names: List[str], client: "Neo4jClient") -> List[s
         rows = client.run_query("""
             MATCH (e)-[:HAS_EVIDENCE]->(ev:Evidence)-[:FROM_CHUNK]->(c:Chunk)
             WHERE e.name IN $names
+              AND any(l IN labels(e) WHERE l IN $entity_labels)
             RETURN DISTINCT c.chunk_id AS chunk_id
             LIMIT 20
-        """, {"names": names})
+        """, {"names": names, "entity_labels": _entity_labels()})
         return [r["chunk_id"] for r in rows if r.get("chunk_id")]
     except Exception:
         return []

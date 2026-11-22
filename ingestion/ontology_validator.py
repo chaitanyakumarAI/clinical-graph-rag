@@ -1,9 +1,8 @@
 """
 ingestion/ontology_validator.py
-Single source of truth for the medical knowledge graph ontology.
-
-Defines domain (allowed subject types) and range (allowed object types)
-for every predicate. Used by:
+Validates (subject_type, predicate, object_type) triples against the active
+domain's ontology: the domain (allowed subject types) and range (allowed object
+types) of every predicate, defined in domains/<name>.py. Used by:
   - entity_extractor.py  — replaces inline _PRED_CONSTRAINTS
   - primekg_edge_filter.py — validates every imported PrimeKG edge
 
@@ -15,91 +14,33 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, Optional, Tuple
 
-# ── Canonical entity types ────────────────────────────────────────────────────
+from domains import get_domain
 
-ALL_ENTITY_TYPES: FrozenSet[str] = frozenset({
-    "Disease", "Drug", "Symptom", "Treatment",
-    "SideEffect", "PatientGroup", "Organ", "MedicalGuideline",
-    "Gene", "Protein", "Pathway", "Compound",
-    "CellType", "MolecularFunction", "BiologicalProcess",
-})
-
-# ── Ontology definition ────────────────────────────────────────────────────────
-# (domain_types, range_types) — empty frozenset = "any type allowed"
+# ── Ontology (from the active domain pack) ─────────────────────────────────────
+# (domain_types, range_types) — empty frozenset = "any type allowed".
+# The definitions live in domains/<name>.py; these helpers read the active one
+# at call time, so switching domain needs no restart.
 
 Constraint = Tuple[FrozenSet[str], FrozenSet[str]]
 
-ONTOLOGY: Dict[str, Constraint] = {
-    # ── Clinical ──────────────────────────────────────────────────────────────
-    "TREATS": (
-        frozenset({"Drug", "Treatment", "Compound"}),
-        frozenset({"Disease", "Symptom", "PatientGroup"}),
-    ),
-    "CAUSES": (
-        frozenset({"Drug", "Disease", "Compound", "Treatment", "Pathway"}),
-        frozenset({"Disease", "SideEffect", "Symptom"}),
-    ),
-    "HAS_SYMPTOM": (
-        frozenset({"Disease"}),
-        frozenset({"Symptom"}),
-    ),
-    "AFFECTS_ORGAN": (
-        frozenset({"Drug", "Disease", "Compound", "Treatment"}),
-        frozenset({"Organ"}),
-    ),
-    "CONTRAINDICATED_FOR": (
-        frozenset({"Drug"}),
-        frozenset({"Disease", "PatientGroup", "Symptom"}),
-    ),
-    "INTERACTS_WITH": (
-        frozenset({"Drug", "Compound", "Protein", "Gene"}),
-        frozenset({"Drug", "Compound", "Protein", "Gene"}),
-    ),
-    "RECOMMENDED_BY": (
-        frozenset({"Treatment", "Drug", "MedicalGuideline"}),
-        frozenset({"Disease", "PatientGroup", "MedicalGuideline"}),
-    ),
-    # ── Molecular ─────────────────────────────────────────────────────────────
-    "TARGETS": (
-        # Drug/Compound targets a Protein/Gene/Pathway — NOT an Organ
-        frozenset({"Drug", "Compound"}),
-        frozenset({"Protein", "Gene", "Pathway"}),
-    ),
-    "REGULATES": (
-        frozenset({"Gene", "Protein"}),
-        frozenset({"Gene", "Protein", "Pathway", "BiologicalProcess", "MolecularFunction"}),
-    ),
-    "INHIBITS": (
-        frozenset({"Drug", "Compound", "Protein", "Gene"}),
-        frozenset({"Protein", "Gene", "Pathway", "BiologicalProcess"}),
-    ),
-    "ACTIVATES": (
-        frozenset({"Drug", "Compound", "Protein", "Gene"}),
-        frozenset({"Protein", "Gene", "Pathway", "BiologicalProcess"}),
-    ),
-    "BIOMARKER_FOR": (
-        # Gene/Protein is a biomarker FOR a Disease — NOT the reverse
-        frozenset({"Gene", "Protein"}),
-        frozenset({"Disease"}),
-    ),
-    "EXPRESSED_IN": (
-        frozenset({"Gene", "Protein"}),
-        frozenset({"CellType", "Organ"}),
-    ),
-    "PARTICIPATES_IN": (
-        frozenset({"Gene", "Protein", "Compound", "Drug"}),
-        frozenset({"Pathway", "BiologicalProcess", "MolecularFunction"}),
-    ),
-    "LEADS_TO": (
-        frozenset({"Disease", "Pathway", "Symptom", "Compound"}),
-        frozenset({"Disease", "Pathway", "Symptom"}),
-    ),
-    # ── Catch-all ─────────────────────────────────────────────────────────────
-    "RELATED_TO": (
-        frozenset(),  # unrestricted
-        frozenset(),
-    ),
-}
+
+def ontology() -> Dict[str, Constraint]:
+    """{predicate: (domain_types, range_types)} for the active domain."""
+    return get_domain().ontology
+
+
+def all_entity_types() -> FrozenSet[str]:
+    return frozenset(get_domain().entity_names)
+
+
+def __getattr__(name: str):
+    # Old module-level names, kept so `from ingestion.ontology_validator import
+    # ONTOLOGY` still works (evaluated for the active domain at access time).
+    if name == "ONTOLOGY":
+        return ontology()
+    if name == "ALL_ENTITY_TYPES":
+        return all_entity_types()
+    raise AttributeError(name)
 
 
 @dataclass
@@ -126,10 +67,11 @@ def validate_triple(
     Empty subject_type / object_type always pass (conservative: don't block
     triples where the LLM omitted type annotations).
     """
-    if predicate not in ONTOLOGY:
+    onto = ontology()
+    if predicate not in onto:
         return ValidationResult(is_valid=True, reason=f"unknown predicate '{predicate}' — pass-through")
 
-    domain, range_ = ONTOLOGY[predicate]
+    domain, range_ = onto[predicate]
 
     subj_ok = (not subject_type) or (not domain) or (subject_type in domain)
     obj_ok  = (not object_type)  or (not range_)  or (object_type  in range_)
@@ -165,7 +107,7 @@ def suggest_predicate(subject_type: str, object_type: str) -> Optional[str]:
     Returns None if zero or multiple predicates match (ambiguous).
     """
     matches = [
-        pred for pred, (dom, rng) in ONTOLOGY.items()
+        pred for pred, (dom, rng) in ontology().items()
         if pred != "RELATED_TO"
         and ((not dom) or subject_type in dom)
         and ((not rng) or object_type  in rng)
@@ -174,6 +116,8 @@ def suggest_predicate(subject_type: str, object_type: str) -> Optional[str]:
 
 
 if __name__ == "__main__":
+    from domains import use_domain
+    use_domain("medical").__enter__()
     tests = [
         ("Drug",    "TARGETS",      "Protein",   True),
         ("Drug",    "TARGETS",      "Organ",     False),   # was the bug

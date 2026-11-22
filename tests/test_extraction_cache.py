@@ -1,7 +1,10 @@
 """ingestion/entity_extractor.py — validation filters and the per-chunk cache."""
 
+from dataclasses import replace
+
 import pytest
 
+import domains
 from ingestion import entity_extractor as ex
 
 TEXT = ("Metformin is first-line treatment for Type 2 Diabetes. "
@@ -77,15 +80,26 @@ def test_fingerprint_tracks_prompt_and_thresholds(cache_dir, monkeypatch):
     base = ex._cache_fingerprint()
     assert ex._cache_fingerprint() == base                       # deterministic
 
-    monkeypatch.setattr(ex, "SYSTEM_PROMPT", ex.SYSTEM_PROMPT + "\nNew rule.")
+    pack = domains.DOMAINS["medical"]
+    edited = replace(pack, prompts=replace(pack.prompts,
+                                           extraction_system=pack.prompts.extraction_system + "\nNew rule."))
+    monkeypatch.setitem(domains.DOMAINS, "medical", edited)
     assert ex._cache_fingerprint() != base
 
     monkeypatch.undo()
+    monkeypatch.setenv("DOMAIN", "medical")
     monkeypatch.setattr(ex, "CACHE_DIR", str(cache_dir))
     monkeypatch.setenv("EXTRACTION_MODEL", "model-a")
     assert ex._cache_fingerprint() == base
     monkeypatch.setattr(ex, "MIN_RELATION_CONFIDENCE", 0.7)
     assert ex._cache_fingerprint() != base
+
+
+def test_each_domain_has_its_own_fingerprint(cache_dir):
+    medical = ex._cache_fingerprint()
+    with domains.use_domain("devices"):
+        assert ex._cache_fingerprint() != medical   # a device run never reuses medical results
+    assert ex._cache_fingerprint() == medical
 
 
 def test_cache_path_depends_on_text_and_fingerprint():

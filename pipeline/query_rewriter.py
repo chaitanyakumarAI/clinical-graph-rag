@@ -25,29 +25,21 @@ from typing import List
 from pydantic import BaseModel, field_validator
 
 from llm import RateLimitExhausted, chat_json
+from domains import get_domain
+
+_PROMPT_ALIASES = {'SYSTEM_PROMPT': 'rewriter_system'}
+
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
 
 MAX_SUB_QUERIES = 3
 
-SYSTEM_PROMPT = """You rewrite medical questions so a search engine over clinical documents finds the right passages.
-
-Produce:
-1. "rewritten": the same question, made explicit and searchable.
-   - Fix spelling of drug and disease names; use generic drug names.
-   - Expand abbreviations (T2DM -> Type 2 Diabetes, BP -> blood pressure, MI -> myocardial infarction, AF -> atrial fibrillation, CKD -> chronic kidney disease).
-   - Keep the exact meaning. Do NOT answer the question, add facts, or add drugs/diseases the user did not mention.
-2. "sub_queries": ONLY if the question has several distinct parts, or asks how two topics connect,
-   split it into 2-3 short self-contained search queries. Otherwise return [].
-
-Return ONLY JSON:
-{"rewritten": "...", "sub_queries": ["...", "..."]}
-
-Examples:
-Q: side effects of metfromin?
-{"rewritten": "What are the side effects of metformin?", "sub_queries": []}
-
-Q: which T2DM drugs interact with BP meds and what happens
-{"rewritten": "Which Type 2 Diabetes drugs interact with blood pressure medications, and what are the effects of these interactions?",
- "sub_queries": ["Type 2 Diabetes drugs and their drug interactions", "blood pressure medication drug interactions with diabetes drugs"]}"""
+# SYSTEM_PROMPT: moved to the domain pack (domains/<name>.py)
 
 
 class RewrittenQuery(BaseModel):
@@ -88,7 +80,7 @@ def rewrite_query(question: str, provider: str = "auto") -> RewrittenQuery:
     rewriting problem never breaks the query pipeline.
     """
     try:
-        data = chat_json(SYSTEM_PROMPT, f"Q: {question}", provider=provider, max_tokens=300)
+        data = chat_json(get_domain().prompts.rewriter_system, f"Q: {question}", provider=provider, max_tokens=300)
         rewritten = (data.get("rewritten") or "").strip() or question
         result = RewrittenQuery(
             original    = question,

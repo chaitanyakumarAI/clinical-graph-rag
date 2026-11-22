@@ -28,6 +28,7 @@ from graph.neo4j_client               import Neo4jClient
 from enrichment.primekg_matcher       import PrimeKGMatcher, load_neo4j_entities
 from enrichment.primekg_edge_filter   import filter_edges, build_match_maps
 from enrichment.primekg_loader        import write_primekg_ids, load_enriched_edges
+from domains                          import set_active
 
 
 def parse_args():
@@ -45,6 +46,7 @@ def parse_args():
 def main():
     args = parse_args()
     start = time.time()
+    set_active("medical")   # PrimeKG is a biomedical graph: always the medical schema
 
     print("=" * 65)
     print("  Stage 2: PrimeKG Enrichment (Selective)")

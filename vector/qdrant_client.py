@@ -2,7 +2,9 @@
 vector/qdrant_client.py
 Stage 1/3 — Qdrant vector store wrapper.
 
-Collection name: medical_chunks
+Collection: one per domain (DomainPack.collection, e.g. device_chunks,
+medical_chunks), so domains never share vectors. QDRANT_COLLECTION_<DOMAIN>
+(e.g. QDRANT_COLLECTION_MEDICAL) overrides the name for one domain.
 Payload stored per point: chunk_id, text, source, page, chunk_index
 """
 
@@ -18,7 +20,19 @@ from dotenv import load_dotenv
 load_dotenv()
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
-COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "medical_chunks")
+
+
+def active_collection() -> str:
+    """Qdrant collection of the active domain."""
+    from domains import get_domain
+    pack = get_domain()
+    return os.getenv(f"QDRANT_COLLECTION_{pack.name.upper()}") or pack.collection
+
+
+def __getattr__(name: str):
+    if name == "COLLECTION_NAME":   # old constant, now per domain
+        return active_collection()
+    raise AttributeError(name)
 
 
 class VectorStoreUnavailable(RuntimeError):
@@ -37,10 +51,10 @@ def _raise_if_unreachable():
 
 
 class QdrantStore:
-    def __init__(self, collection: str = COLLECTION_NAME):
+    def __init__(self, collection: str | None = None):
         from qdrant_client import QdrantClient
 
-        self.collection = collection
+        self.collection = collection or active_collection()
         self.client = QdrantClient(url=QDRANT_URL)
         with _raise_if_unreachable():
             self._ensure_collection()
@@ -176,4 +190,4 @@ class QdrantStore:
 
 if __name__ == "__main__":
     store = QdrantStore()
-    print(f"Collection '{COLLECTION_NAME}': {store.count()} points")
+    print(f"Collection '{store.collection}': {store.count()} points")

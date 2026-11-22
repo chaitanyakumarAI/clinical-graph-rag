@@ -20,6 +20,15 @@ def _no_real_llm_keys(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _medical_domain_by_default(monkeypatch):
+    """
+    The original tests use medical examples, so they run in the medical pack.
+    Device tests switch explicitly with domains.use_domain("devices").
+    """
+    monkeypatch.setenv("DOMAIN", "medical")
+
+
 class FakeLLM:
     """
     Stand-in for llm.chat / llm.chat_json.

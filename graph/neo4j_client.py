@@ -8,8 +8,9 @@ Every node stores:
 Every relationship stores:
   confidence, extracted_at, page_numbers, paragraph_ids, chunk_ids
 
-Phase 2 hooks are pre-wired (umls_cui, mesh_id, rxnorm_id, valid_from, valid_until)
-but not populated until Phase 2 identifier_linker runs.
+Labels and relation types come from the active domain pack (domains/).
+Optional identifier properties (the medical pack's umls_cui, mesh_id,
+rxnorm_id) are indexed per pack and filled by ingestion/identifier_linker.py.
 """
 
 from __future__ import annotations
@@ -19,30 +20,35 @@ from typing import List, Dict, Any, Optional
 from neo4j import GraphDatabase, unit_of_work
 from dotenv import load_dotenv
 
+from domains import DOMAINS, get_domain
+
 load_dotenv()
 
 NEO4J_URI      = os.getenv("NEO4J_URI",      "bolt://localhost:7687")
 NEO4J_USER     = os.getenv("NEO4J_USER",     "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "password")
 
-# Full expanded node label list (Phase 1)
-NODE_LABELS = [
-    # Clinical
-    "Disease", "Drug", "Symptom", "Treatment",
-    "SideEffect", "PatientGroup", "Organ", "MedicalGuideline",
-    # Molecular (Phase 1 additions)
-    "Gene", "Protein", "Pathway", "Compound",
-    "CellType", "MolecularFunction", "BiologicalProcess",
-]
+# Entity labels and relation types come from the active domain pack
+# (domains/<name>.py). Domains share this database; their label sets are
+# disjoint, which is what keeps their graphs apart.
 
-# Full expanded relationship list (Phase 1)
-RELATION_TYPES = [
-    "TREATS", "CAUSES", "INTERACTS_WITH", "HAS_SYMPTOM",
-    "CONTRAINDICATED_FOR", "AFFECTS_ORGAN", "RECOMMENDED_BY",
-    "TARGETS", "REGULATES", "INHIBITS", "ACTIVATES",
-    "LEADS_TO", "BIOMARKER_FOR", "EXPRESSED_IN", "PARTICIPATES_IN",
-    "RELATED_TO",
-]
+def node_labels() -> List[str]:
+    """Entity labels of the active domain."""
+    return list(get_domain().entity_names)
+
+
+def relation_types() -> List[str]:
+    """Relation types of the active domain."""
+    return list(get_domain().relation_names)
+
+
+def __getattr__(name: str):
+    # Old module-level constants, evaluated for the active domain at access time
+    if name == "NODE_LABELS":
+        return node_labels()
+    if name == "RELATION_TYPES":
+        return relation_types()
+    raise AttributeError(name)
 
 
 def _now_iso() -> str:
@@ -98,26 +104,22 @@ class Neo4jClient:
     def create_indexes(self):
         """Create indexes on name property for all entity labels, plus provenance indexes."""
         with self.driver.session() as s:
-            for label in NODE_LABELS:
+            # Name indexes for every domain, so switching domain needs no setup
+            all_labels = sorted({l for pack in DOMAINS.values() for l in pack.entity_names})
+            for label in all_labels:
                 s.run(
                     f"CREATE INDEX {label.lower()}_name IF NOT EXISTS "
                     f"FOR (n:{label}) ON (n.name)"
                 )
-            # Phase 2 hooks: canonical ID indexes (created now, populated later)
-            for label in ["Drug", "Disease", "Gene", "Protein"]:
-                s.run(
-                    f"CREATE INDEX {label.lower()}_umls IF NOT EXISTS "
-                    f"FOR (n:{label}) ON (n.umls_cui)"
-                )
-                s.run(
-                    f"CREATE INDEX {label.lower()}_mesh IF NOT EXISTS "
-                    f"FOR (n:{label}) ON (n.mesh_id)"
-                )
-            for label in ["Drug", "Compound"]:
-                s.run(
-                    f"CREATE INDEX {label.lower()}_rxnorm IF NOT EXISTS "
-                    f"FOR (n:{label}) ON (n.rxnorm_id)"
-                )
+            # Identifier indexes a pack asks for (medical: UMLS / MeSH / RxNorm)
+            for pack in DOMAINS.values():
+                for prop, labels in pack.id_indexes.items():
+                    short = prop.split("_")[0]
+                    for label in labels:
+                        s.run(
+                            f"CREATE INDEX {label.lower()}_{short} IF NOT EXISTS "
+                            f"FOR (n:{label}) ON (n.{prop})"
+                        )
             # Document registry index (Phase 6)
             s.run(
                 "CREATE INDEX document_hash IF NOT EXISTS "
@@ -141,7 +143,7 @@ class Neo4jClient:
                 "CREATE INDEX evidence_pred_idx IF NOT EXISTS "
                 "FOR (n:Evidence) ON (n.predicate)"
             )
-        print(f"[neo4j] ✅ Indexes ensured for {len(NODE_LABELS)} labels + Chunk + Evidence")
+        print(f"[neo4j] ✅ Indexes ensured for {len(all_labels)} labels + Chunk + Evidence")
 
 
     # ── Upsert helpers ────────────────────────────────────────────────────────
@@ -334,7 +336,7 @@ class Neo4jClient:
         ids: Dict[str, str],
     ):
         """
-        Attach canonical medical identifiers to an existing node.
+        Attach canonical identifiers (e.g. the medical pack's UMLS / MeSH IDs) to a node.
         Called by Phase 2 identifier_linker.
 
         ids dict keys: umls_cui, mesh_id, rxnorm_id, drugbank_id (all optional)
@@ -373,6 +375,7 @@ class Neo4jClient:
         """
         node_cypher = """
         MATCH (n {name: $name})
+        WHERE any(l IN labels(n) WHERE l IN $labels)
         RETURN n.name        AS name,
                labels(n)[0]  AS label,
                n.confidence  AS confidence,
@@ -388,14 +391,16 @@ class Neo4jClient:
         """
         rel_cypher = """
         MATCH (n {name: $name})-[r]->(m)
+        WHERE any(l IN labels(n) WHERE l IN $labels)
         RETURN type(r) AS relation, m.name AS target, labels(m)[0] AS target_label,
                r.confidence AS confidence, r.sources AS sources,
                r.page_numbers AS pages, r.extracted_at AS extracted_at
         ORDER BY r.confidence DESC
         """
         with self.driver.session() as s:
-            node = s.run(node_cypher, {"name": entity_name}).single()
-            rels  = [r.data() for r in s.run(rel_cypher, {"name": entity_name})]
+            params = {"name": entity_name, "labels": node_labels()}
+            node = s.run(node_cypher, params).single()
+            rels  = [r.data() for r in s.run(rel_cypher, params)]
         return {
             "node":          dict(node) if node else {},
             "relationships": rels,
@@ -425,7 +430,7 @@ class Neo4jClient:
     def get_node_counts(self) -> Dict[str, int]:
         counts = {}
         with self.driver.session() as s:
-            for label in NODE_LABELS:
+            for label in node_labels():
                 cnt = s.run(f"MATCH (n:{label}) RETURN count(n) AS c").single()["c"]
                 counts[label] = cnt
         return counts
@@ -433,9 +438,13 @@ class Neo4jClient:
     def get_edge_counts(self) -> Dict[str, int]:
         counts = {}
         with self.driver.session() as s:
-            for rel in RELATION_TYPES:
+            labels = node_labels()
+            for rel in relation_types():
+                # Only edges between this domain's nodes (RELATED_TO is shared)
                 cnt = s.run(
-                    f"MATCH ()-[r:{rel}]->() RETURN count(r) AS c"
+                    f"MATCH (a)-[r:{rel}]->() "
+                    f"WHERE any(l IN labels(a) WHERE l IN $labels) RETURN count(r) AS c",
+                    labels=labels,
                 ).single()["c"]
                 counts[rel] = cnt
         return counts

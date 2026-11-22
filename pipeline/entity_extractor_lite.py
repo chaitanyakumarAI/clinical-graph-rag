@@ -16,32 +16,22 @@ import os
 from typing import List, Dict
 
 from llm import RateLimitExhausted, chat_json, resolve_provider
+from domains import get_domain
+
+_PROMPT_ALIASES = {'SYSTEM_PROMPT': 'spotter_system'}
+
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
 
 # OpenAI's 4o is overkill for spotting names — use the mini model there.
 _OPENAI_SPOTTER_MODEL = "gpt-4o-mini"
 
-SYSTEM_PROMPT = """You are a fast biomedical entity spotter.
-
-Given one or more text passages, identify all medical/biomedical entity names.
-
-Entity types to look for:
-  Disease, Drug, Gene, Protein, Pathway, Symptom, Treatment,
-  Compound, Organ, CellType, MolecularFunction, BiologicalProcess
-
-RULES:
-- Include only explicitly mentioned entities. Do not infer.
-- Normalize names to proper case (e.g. "type 2 diabetes" → "Type 2 Diabetes").
-- De-duplicate: if the same entity appears multiple times, list it once.
-- Return ONLY valid JSON.
-
-OUTPUT FORMAT:
-{
-  "entities": [
-    {"name": "Metformin", "type": "Drug"},
-    {"name": "Type 2 Diabetes", "type": "Disease"},
-    {"name": "AMPK", "type": "Protein"}
-  ]
-}"""
+# SYSTEM_PROMPT: moved to the domain pack (domains/<name>.py)
 
 
 def _call_llm(text: str, provider: str) -> dict:
@@ -49,7 +39,7 @@ def _call_llm(text: str, provider: str) -> dict:
     model = None
     if provider == "openai" and not os.getenv("OPENAI_MODEL"):
         model = _OPENAI_SPOTTER_MODEL
-    return chat_json(SYSTEM_PROMPT, f"Text:\n\n{text[:4000]}",
+    return chat_json(get_domain().prompts.spotter_system, f"Text:\n\n{text[:4000]}",
                      provider=provider, model=model, max_tokens=512)
 
 

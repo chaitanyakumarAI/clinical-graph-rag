@@ -27,6 +27,17 @@ from typing import List, Literal
 from pydantic import BaseModel, field_validator
 
 from llm import RateLimitExhausted, chat_json
+from domains import get_domain
+
+_PROMPT_ALIASES = {'SYSTEM_PROMPT': 'planner_system'}
+
+
+def __getattr__(name: str):
+    # Old module-level prompt names, read from the active domain pack
+    if name in _PROMPT_ALIASES:
+        return getattr(get_domain().prompts, _PROMPT_ALIASES[name])
+    raise AttributeError(name)
+
 
 Route = Literal["vector_only", "hybrid_single", "hybrid_multi", "gds_augmented"]
 
@@ -47,75 +58,7 @@ class QueryPlan(BaseModel):
         return max(0.0, min(1.0, float(v)))
 
 
-SYSTEM_PROMPT = """You are a medical query router that selects the optimal retrieval strategy.
-
-ROUTES — choose exactly one:
-
-vector_only
-  Use when: the question asks for definitions, mechanisms, descriptions, or general facts
-  that can be answered from document text without traversing entity relationships.
-  Examples: "What is metformin?", "How does insulin resistance develop?",
-            "Describe the mechanism of EGFR signaling.", "What are clinical guidelines for hypertension?"
-
-hybrid_single
-  Use when: the answer requires ONE relationship traversal in the knowledge graph.
-  The question names a specific entity and asks what is directly connected to it.
-  Examples: "What drugs treat Type 2 Diabetes?", "What are the symptoms of dengue fever?",
-            "What side effects does Metformin cause?", "Which organ does doxorubicin affect?"
-
-hybrid_multi
-  Use when: the answer requires TWO OR MORE relationship hops across different entity types.
-  The question involves indirect or cross-domain connections.
-  Examples: "Which diabetes drugs interact with hypertension medications?",
-            "What diseases share symptoms with COVID but require different treatments?",
-            "Which genes are targets of drugs that treat breast cancer?"
-
-gds_augmented
-  Use when: the question explicitly asks for path-finding, similarity, centrality, or
-  ranking across the graph — things that need graph algorithm computation, not just traversal.
-  Examples: "What connects Metformin to AMPK?",
-            "Which entities are most central to insulin resistance?",
-            "Find the shortest biological pathway between BRCA1 and breast cancer.",
-            "What entities are most similar to Metformin in the knowledge graph?",
-            "Which drug is most influential in the diabetes treatment network?"
-
-CONFIDENCE: Rate your own routing confidence 0.0–1.0. Lower if question is ambiguous.
-
-ENTITIES: List all medical entity names (drugs, diseases, genes, proteins, symptoms, pathways)
-you identify in both the question and any provided document context.
-
-TARGET_RELATIONS and TARGET_LABELS (critical for hybrid_single and hybrid_multi):
-  Identify which Neo4j relationship type(s) the question is asking about.
-  Use ONLY these allowed relation types:
-    TREATS, CAUSES, INTERACTS_WITH, HAS_SYMPTOM, CONTRAINDICATED_FOR,
-    AFFECTS_ORGAN, RECOMMENDED_BY, TARGETS, REGULATES, INHIBITS, ACTIVATES,
-    LEADS_TO, BIOMARKER_FOR, EXPRESSED_IN, PARTICIPATES_IN, RELATED_TO
-
-  Intent → target_relations mapping guide:
-    "side effects / adverse effects / causes"         → ["CAUSES"]         labels: ["SideEffect"]
-    "treats / medications for / drugs for"            → ["TREATS"]         labels: ["Drug","Treatment"]
-    "symptoms of / signs of"                          → ["HAS_SYMPTOM"]    labels: ["Symptom"]
-    "drug interactions / interacts with"              → ["INTERACTS_WITH"] labels: ["Drug"]
-    "contraindicated / should not be used"            → ["CONTRAINDICATED_FOR"] labels: ["PatientGroup","Disease"]
-    "affects organ / organ damage"                    → ["AFFECTS_ORGAN"]  labels: ["Organ"]
-    "gene targets / targets protein"                  → ["TARGETS"]        labels: ["Gene","Protein"]
-    "regulates / up-regulates / down-regulates"       → ["REGULATES","ACTIVATES","INHIBITS"] labels: ["Gene","Protein","Pathway"]
-    "pathway / biological process"                    → ["PARTICIPATES_IN"] labels: ["Pathway","BiologicalProcess"]
-    "biomarker for"                                   → ["BIOMARKER_FOR"]  labels: ["Disease"]
-    "leads to / progression / complication"           → ["LEADS_TO"]       labels: ["Disease","Symptom"]
-    "related to / associated with" (general)          → ["RELATED_TO"]     labels: []
-    For vector_only or gds_augmented, set both to [].
-
-Return ONLY valid JSON:
-{
-  "route": "...",
-  "reason": "one-sentence explanation",
-  "entities_mentioned": ["entity1", "entity2"],
-  "confidence": 0.95,
-  "retrieval_strategy": "short description of what retrieval will do",
-  "target_relations": ["CAUSES"],
-  "target_labels": ["SideEffect"]
-}"""
+# SYSTEM_PROMPT: moved to the domain pack (domains/<name>.py)
 
 
 def plan_query(
@@ -144,13 +87,14 @@ def plan_query(
         )
 
     try:
-        data = chat_json(SYSTEM_PROMPT, user_content, provider=provider, max_tokens=400)
+        data = chat_json(get_domain().prompts.planner_system, user_content, provider=provider, max_tokens=400)
         # Normalize route names for backward compatibility
         route = data.get("route", "hybrid_single")
         route = _normalize_route(route)
         data["route"] = route
         # Validate relation types against allowed list
         data["target_relations"] = _validate_relations(data.get("target_relations", []))
+        data["target_labels"]    = _validate_labels(data.get("target_labels", []))
         return QueryPlan(**data)
     except RateLimitExhausted:
         raise   # no point continuing — the answer step would fail too
@@ -164,16 +108,16 @@ def plan_query(
 
 
 def _validate_relations(relations: list) -> List[str]:
-    """Keep only known Neo4j relation types to prevent Cypher injection."""
-    ALLOWED = {
-        "TREATS", "CAUSES", "INTERACTS_WITH", "HAS_SYMPTOM",
-        "CONTRAINDICATED_FOR", "AFFECTS_ORGAN", "RECOMMENDED_BY",
-        "TARGETS", "REGULATES", "INHIBITS", "ACTIVATES",
-        "LEADS_TO", "BIOMARKER_FOR", "EXPRESSED_IN",
-        "PARTICIPATES_IN", "RELATED_TO",
-    }
-    valid = [r for r in (relations or []) if isinstance(r, str) and r.upper() in ALLOWED]
+    """Keep only the active domain's relation types (they are put into Cypher text)."""
+    allowed = set(get_domain().relation_names)
+    valid = [r for r in (relations or []) if isinstance(r, str) and r.upper() in allowed]
     return [r.upper() for r in valid]
+
+
+def _validate_labels(labels: list) -> List[str]:
+    """Keep only the active domain's entity labels."""
+    allowed = set(get_domain().entity_names)
+    return [l for l in (labels or []) if isinstance(l, str) and l in allowed]
 
 
 def _normalize_route(route: str) -> str:
@@ -187,6 +131,8 @@ def _normalize_route(route: str) -> str:
 
 
 if __name__ == "__main__":
+    from domains import use_domain
+    use_domain("medical").__enter__()
     tests = [
         ("What is metformin?",                                          "vector_only"),
         ("What are the common side effects of Metformin?",             "hybrid_single"),

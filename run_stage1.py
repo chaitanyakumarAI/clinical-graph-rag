@@ -6,6 +6,7 @@ Usage:
     python run_stage1.py --pdf-dir data/pdfs/
     python run_stage1.py --pdf data/pdfs/doc.pdf --provider groq --no-qdrant
     python run_stage1.py --pdf data/pdfs/long.pdf --chunk-tokens 1024   # fewer LLM calls
+    python run_stage1.py --pdf-dir data/pdfs/medical/ --domain medical
 
 Pipeline:
     PDF → parse → chunk → LLM extract → deduplicate → [embed → Qdrant] → Neo4j
@@ -27,6 +28,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import openai
 
+from domains                 import DOMAINS, set_active
 from ingestion.pdf_parser    import parse_pdf
 from ingestion.chunker       import chunk_pages
 from ingestion.entity_extractor import extract_from_chunks
@@ -39,7 +41,11 @@ from llm                     import RateLimitExhausted, model_for, resolve_provi
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Stage 1: Build Neo4j knowledge graph from medical PDFs"
+        description="Stage 1: Build the Neo4j knowledge graph from PDFs"
+    )
+    parser.add_argument(
+        "--domain", choices=sorted(DOMAINS), default=None,
+        help="Domain pack to extract with (default: DOMAIN from .env, else devices)"
     )
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--pdf",     type=str, help="Path to a single PDF file")
@@ -100,9 +106,10 @@ def _already_ingested(docs: list[dict]) -> set[str]:
 def main():
     args = parse_args()
     start = time.time()
+    domain = set_active(args.domain)
 
     print("=" * 65)
-    print("  Stage 1: Base Graph — PDF → Neo4j")
+    print(f"  Stage 1: Base Graph — PDF → Neo4j  (domain: {domain})")
     print("=" * 65)
 
     # Each PDF is its own Document (sha256 of the file bytes + filename), exactly

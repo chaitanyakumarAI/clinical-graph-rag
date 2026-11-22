@@ -2,21 +2,23 @@
 graph/schema_inspector.py
 Phase 3 — Live Neo4j schema introspection with TTL cache.
 
-Queries the running graph for all current node labels and relationship types.
+Queries the running graph for the node labels and relationship types that
+exist, limited to the active domain (several domains share one database).
 Used by cypher_generator.py to build accurate LLM prompts.
 """
 
 from __future__ import annotations
 import time
-from typing import Dict, Optional, TYPE_CHECKING
+from typing import Dict, Tuple, TYPE_CHECKING
+
+from domains import get_domain
 
 if TYPE_CHECKING:
     from graph.neo4j_client import Neo4jClient
 
 _CACHE_TTL_SECONDS = 300  # 5-minute cache
 
-_cached_schema: Optional[Dict] = None
-_cache_ts: float = 0.0
+_cache: Dict[str, Tuple[float, Dict]] = {}   # domain → (timestamp, schema)
 
 
 def get_live_schema(client: "Neo4jClient", force_refresh: bool = False) -> Dict:
@@ -30,10 +32,10 @@ def get_live_schema(client: "Neo4jClient", force_refresh: bool = False) -> Dict:
 
     Results are cached for TTL seconds to avoid hammering Neo4j.
     """
-    global _cached_schema, _cache_ts
-
-    if not force_refresh and _cached_schema and (time.time() - _cache_ts) < _CACHE_TTL_SECONDS:
-        return _cached_schema
+    pack = get_domain()
+    cached = _cache.get(pack.name)
+    if not force_refresh and cached and (time.time() - cached[0]) < _CACHE_TTL_SECONDS:
+        return cached[1]
 
     schema: Dict = {
         "node_labels":     [],
@@ -44,21 +46,21 @@ def get_live_schema(client: "Neo4jClient", force_refresh: bool = False) -> Dict:
     # Node labels
     try:
         rows = client.run_query("CALL db.labels() YIELD label RETURN label")
-        schema["node_labels"] = [r["label"] for r in rows]
+        present = {r["label"] for r in rows}
+        schema["node_labels"] = [l for l in pack.entity_names if l in present]
     except Exception:
-        # Fallback: use the static list from neo4j_client
-        from graph.neo4j_client import NODE_LABELS
-        schema["node_labels"] = list(NODE_LABELS)
+        # Fallback: the pack's full list
+        schema["node_labels"] = list(pack.entity_names)
 
     # Relationship types
     try:
         rows = client.run_query(
             "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType"
         )
-        schema["relation_types"] = [r["relationshipType"] for r in rows]
+        present = {r["relationshipType"] for r in rows}
+        schema["relation_types"] = [r for r in pack.relation_names if r in present]
     except Exception:
-        from graph.neo4j_client import RELATION_TYPES
-        schema["relation_types"] = list(RELATION_TYPES)
+        schema["relation_types"] = list(pack.relation_names)
 
     # Node properties (sample one node per label to infer properties)
     for label in schema["node_labels"]:
@@ -71,8 +73,7 @@ def get_live_schema(client: "Neo4jClient", force_refresh: bool = False) -> Dict:
         except Exception:
             schema["node_properties"][label] = ["name", "confidence", "sources", "pages"]
 
-    _cached_schema = schema
-    _cache_ts = time.time()
+    _cache[pack.name] = (time.time(), schema)
     return schema
 
 

@@ -129,13 +129,13 @@ def load_to_graph(
 
 def load_chunks_to_qdrant(
     chunks:     List[Dict],
-    collection: str = "medical_chunks",
+    collection: str | None = None,
 ) -> int:
-    """Store embedded chunks in Qdrant (unchanged from before)."""
+    """Store embedded chunks in Qdrant (the active domain's collection by default)."""
     from vector.qdrant_client import QdrantStore
     store = QdrantStore(collection=collection)
     store.upsert_chunks(chunks)
-    print(f"[graph_loader] ✅ Qdrant: {len(chunks)} chunks → '{collection}'")
+    print(f"[graph_loader] ✅ Qdrant: {len(chunks)} chunks → '{store.collection}'")
     return len(chunks)
 
 

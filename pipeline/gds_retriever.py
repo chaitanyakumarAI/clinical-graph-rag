@@ -36,7 +36,7 @@ def retrieve_gds_context(
     max_results:     int = 15,
 ) -> List[Dict]:
     """
-    Actively retrieve GDS-based biomedical reasoning context.
+    Actively retrieve GDS-based reasoning context for the active domain.
 
     Mode is selected automatically from the route if mode="auto":
       gds_augmented → "full"
@@ -81,11 +81,11 @@ def retrieve_gds_context(
 
         # ── Node similarity ─────────────────────────────────────────────────
         if mode in ("similarity", "full"):
-            results.extend(_run_similarity(names, gds_client, linked_entities))
+            results.extend(_run_similarity(names, gds_client, linked_entities, neo4j_client))
 
         # ── PageRank (full mode only) ───────────────────────────────────────
         if mode == "full":
-            results.extend(_run_pagerank(gds_client))
+            results.extend(_run_pagerank(gds_client, neo4j_client))
 
     finally:
         try:
@@ -112,6 +112,23 @@ def _route_to_mode(route: str, n_entities: int) -> Optional[GDSMode]:
     if route == "hybrid_single":
         return "similarity"
     return None   # no GDS for hybrid_multi with only 1 entity
+
+
+# ── Projection ────────────────────────────────────────────────────────────────
+
+def _project(gds: "GDSClient", neo4j_client: "Neo4jClient") -> None:
+    """
+    Project only the active domain's entity labels and relation types that exist.
+
+    Projecting "*" would pull in Chunk / Document / Evidence nodes (PageRank
+    then ranks text chunks) and the other domain's graph.
+    """
+    from graph.schema_inspector import get_live_schema
+    schema = get_live_schema(neo4j_client)
+    if not schema["node_labels"] or not schema["relation_types"]:
+        raise RuntimeError("no entities of this domain in the graph yet")
+    gds.project_graph(_PROJECTION, node_labels=schema["node_labels"],
+                      rel_types=schema["relation_types"])
 
 
 # ── Algorithm runners ─────────────────────────────────────────────────────────
@@ -141,11 +158,12 @@ def _run_similarity(
     names:           List[str],
     gds:             "GDSClient",
     linked_entities: List[Dict],
+    neo4j_client:    "Neo4jClient",
 ) -> List[Dict]:
     """Find entities similar to each linked entity via node similarity (Jaccard)."""
     results = []
     try:
-        gds.project_graph(_PROJECTION)
+        _project(gds, neo4j_client)
         for entity in linked_entities[:2]:
             name    = entity["neo4j_name"]
             similar = gds.node_similarity(name, _PROJECTION, top_k=4)
@@ -168,7 +186,7 @@ def _run_similarity(
     return results
 
 
-def _run_pagerank(gds: "GDSClient") -> List[Dict]:
+def _run_pagerank(gds: "GDSClient", neo4j_client: "Neo4jClient") -> List[Dict]:
     """Add top-ranked entities by PageRank as supplementary context."""
     results = []
     try:
@@ -176,7 +194,7 @@ def _run_pagerank(gds: "GDSClient") -> List[Dict]:
         try:
             top = gds.pagerank(_PROJECTION, top_k=6)
         except Exception:
-            gds.project_graph(_PROJECTION)
+            _project(gds, neo4j_client)
             top = gds.pagerank(_PROJECTION, top_k=6)
 
         if top:
@@ -185,7 +203,7 @@ def _run_pagerank(gds: "GDSClient") -> List[Dict]:
                 for r in top
             )
             results.append({
-                "path_text":   f"[GDS PageRank] Most influential biomedical entities: {summary}",
+                "path_text":   f"[GDS PageRank] Most influential entities: {summary}",
                 "hops":        0,
                 "confidence":  0.72,
                 "source_type": "graph_gds",

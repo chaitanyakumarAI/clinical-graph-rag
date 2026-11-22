@@ -45,7 +45,7 @@ def test_unfiltered_view_drops_edges_to_nodes_outside_the_page(explore):
 
     assert body["edges"] == [_edge("Metformin", "Type 2 Diabetes")]
     assert len(fake.calls) == 2                     # no neighbour lookup without a label
-    assert fake.calls[0][1]["labels"] == main.NODE_LABELS   # Chunk/Document nodes excluded
+    assert fake.calls[0][1]["labels"] == main.node_labels()   # Chunk/Document nodes excluded
 
 
 def test_label_filter_adds_neighbour_nodes_so_edges_can_be_drawn(explore):

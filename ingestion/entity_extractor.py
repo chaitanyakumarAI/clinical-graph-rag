@@ -13,7 +13,9 @@ Long PDFs on free-tier APIs:
     extraction (e.g. llama-3.1-8b-instant on Groq) while answers still use
     the default model.
 
-Phase 1 enhancements:
+Entity/relation types and prompts come from the active domain pack (domains/).
+
+Phase 1 enhancements (medical pack):
   - Expanded entity schema: +Gene, Protein, Pathway, Compound, CellType,
     MolecularFunction, BiologicalProcess
   - Entity-level confidence scores (not just relation-level)
@@ -33,6 +35,7 @@ import openai
 from pydantic import BaseModel, field_validator
 from dotenv import load_dotenv
 
+from domains import get_domain
 from ingestion.ontology_validator import validate_triple as _validate_triple
 from llm import RateLimitExhausted, chat_json, model_for, resolve_provider
 
@@ -40,25 +43,28 @@ load_dotenv()
 
 # ── Schema ────────────────────────────────────────────────────────────────────
 
-VALID_ENTITY_TYPES = {
-    # Clinical
-    "Disease", "Drug", "Symptom", "Treatment",
-    "SideEffect", "PatientGroup", "Organ", "MedicalGuideline",
-    # Molecular / Biomedical
-    "Gene", "Protein", "Pathway", "Compound",
-    "CellType", "MolecularFunction", "BiologicalProcess",
-}
+# Entity and relation types come from the active domain pack (domains/).
+# Read at call time, so the same process can extract for any domain.
 
-VALID_RELATION_TYPES = {
-    # Clinical relations
-    "TREATS", "CAUSES", "INTERACTS_WITH", "HAS_SYMPTOM",
-    "CONTRAINDICATED_FOR", "AFFECTS_ORGAN", "RECOMMENDED_BY",
-    # Molecular relations
-    "TARGETS", "REGULATES", "INHIBITS", "ACTIVATES",
-    "LEADS_TO", "BIOMARKER_FOR", "EXPRESSED_IN", "PARTICIPATES_IN",
-    # Fallback
-    "RELATED_TO",
-}
+def valid_entity_types() -> set:
+    return set(get_domain().entity_names)
+
+
+def valid_relation_types() -> set:
+    return set(get_domain().relation_names)
+
+
+def __getattr__(name: str):
+    # Old module-level names, evaluated for the active domain at access time
+    if name == "VALID_ENTITY_TYPES":
+        return valid_entity_types()
+    if name == "VALID_RELATION_TYPES":
+        return valid_relation_types()
+    if name == "SYSTEM_PROMPT":
+        return get_domain().prompts.extraction_system
+    if name == "USER_PROMPT_TEMPLATE":
+        return get_domain().prompts.extraction_user
+    raise AttributeError(name)
 
 
 class ExtractedEntity(BaseModel):
@@ -70,7 +76,7 @@ class ExtractedEntity(BaseModel):
     @field_validator("type")
     @classmethod
     def validate_type(cls, v):
-        if v not in VALID_ENTITY_TYPES:
+        if v not in valid_entity_types():
             raise ValueError(f"Unknown entity type: {v}")
         return v
 
@@ -92,7 +98,7 @@ class ExtractedRelation(BaseModel):
     @classmethod
     def validate_predicate(cls, v):
         v = v.upper().replace(" ", "_")
-        if v not in VALID_RELATION_TYPES:
+        if v not in valid_relation_types():
             v = "RELATED_TO"  # graceful fallback
         return v
 
@@ -155,68 +161,8 @@ def _is_type_consistent(rel: "ExtractedRelation") -> bool:
 
 
 
-SYSTEM_PROMPT = """You are a biomedical NLP expert. Extract medical entities and relationships from the text.
-
-ENTITY TYPES (use exactly these labels):
-Clinical:   Disease, Drug, Symptom, Treatment, SideEffect, PatientGroup, Organ, MedicalGuideline
-Molecular:  Gene, Protein, Pathway, Compound, CellType, MolecularFunction, BiologicalProcess
-
-RELATION TYPES (use exactly these labels):
-Clinical:
-  TREATS              - Drug/Treatment treats Disease
-  CAUSES              - Drug/Disease causes SideEffect/Disease
-  INTERACTS_WITH      - Drug interacts with Drug
-  HAS_SYMPTOM         - Disease has Symptom
-  CONTRAINDICATED_FOR - Drug contraindicated for PatientGroup/Disease
-  AFFECTS_ORGAN       - Drug/Disease affects Organ
-  RECOMMENDED_BY      - Treatment recommended by MedicalGuideline
-
-Molecular:
-  TARGETS             - Drug/Compound targets Protein/Gene
-  REGULATES           - Gene/Protein regulates Gene/Protein/Pathway
-  INHIBITS            - Drug/Compound/Protein inhibits Gene/Protein
-  ACTIVATES           - Drug/Compound/Protein activates Gene/Protein/Pathway
-  LEADS_TO            - Disease/Pathway leads to Disease/Pathway
-  BIOMARKER_FOR       - Gene/Protein is biomarker for Disease
-  EXPRESSED_IN        - Gene/Protein expressed in CellType/Organ
-  PARTICIPATES_IN     - Gene/Protein/Compound participates in Pathway/BiologicalProcess
-
-Fallback:
-  RELATED_TO          - General semantic relation (use only when no other type fits)
-
-CONFIDENCE SCORING:
-- Entities: 0.95+ explicitly named; 0.75-0.95 implied/inferred; <0.75 uncertain
-- Relations: 0.9+ explicit statement; 0.7-0.9 strongly implied; <0.7 uncertain/hedged
-  Example hedged language: "may interact", "possibly associated", "suggested to"
-
-RULES:
-- Extract only factual information present in the text. Do NOT hallucinate.
-- Normalize names: proper case, full names preferred (e.g. "Type 2 Diabetes" not "T2DM").
-- Include common synonyms/abbreviations in the aliases list.
-- Return ONLY valid JSON, no explanation text.
-
-OUTPUT FORMAT:
-{
-  "entities": [
-    {"type": "Drug", "name": "Metformin", "aliases": ["metformin hydrochloride", "Glucophage"], "confidence": 0.98},
-    {"type": "Disease", "name": "Type 2 Diabetes", "aliases": ["T2DM", "diabetes mellitus type 2"], "confidence": 0.99},
-    {"type": "Protein", "name": "AMPK", "aliases": ["AMP-activated protein kinase"], "confidence": 0.92}
-  ],
-  "relations": [
-    {"subject_type": "Drug", "subject": "Metformin", "predicate": "TREATS",
-     "object_type": "Disease", "object": "Type 2 Diabetes", "confidence": 0.99},
-    {"subject_type": "Drug", "subject": "Metformin", "predicate": "ACTIVATES",
-     "object_type": "Protein", "object": "AMPK", "confidence": 0.95}
-  ]
-}"""
-
-USER_PROMPT_TEMPLATE = """Extract all medical entities and relationships from this text:
-
----
-
-## {text}
-
-Return ONLY valid JSON matching the schema. If nothing relevant is found, return {{"entities": [], "relations": []}}."""
+# The extraction prompts are in the domain pack: prompts.extraction_system and
+# prompts.extraction_user (formatted with the chunk text).
 
 # Output budget per chunk. Providers count max_tokens against the per-minute
 # token limit, so a smaller value lets more chunks through per minute.
@@ -246,16 +192,16 @@ def _extraction_model(provider: str) -> str:
 def _cache_fingerprint(provider: str = "auto") -> str:
     """
     Hash of everything besides the chunk text that shapes a cached result:
-    the model, the prompts, the allowed types, the ontology and the confidence
+    the model, the domain's prompts, allowed types and ontology, and the confidence
     thresholds (the cache stores results *after* validation). Changing any of
     them changes every cache key, so stale extractions are never reused.
     """
-    from ingestion.ontology_validator import ONTOLOGY
+    pack = get_domain()
     settings = {
         "model":      _extraction_model(provider),
-        "prompts":    [SYSTEM_PROMPT, USER_PROMPT_TEMPLATE],
-        "types":      [sorted(VALID_ENTITY_TYPES), sorted(VALID_RELATION_TYPES)],
-        "ontology":   {p: [sorted(d), sorted(r)] for p, (d, r) in sorted(ONTOLOGY.items())},
+        "prompts":    [pack.prompts.extraction_system, pack.prompts.extraction_user],
+        "types":      [sorted(pack.entity_names), sorted(pack.relation_names)],
+        "ontology":   {p: [sorted(d), sorted(r)] for p, (d, r) in sorted(pack.ontology.items())},
         "thresholds": [MIN_ENTITY_CONFIDENCE, MIN_RELATION_CONFIDENCE],
     }
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()[:12]
@@ -296,9 +242,10 @@ def _save_cached(text: str, fingerprint: str, entities: List[ExtractedEntity],
 # ── LLM call + validation ─────────────────────────────────────────────────────
 
 def _call_llm(text: str, provider: str = "auto") -> dict:
+    prompts = get_domain().prompts
     return chat_json(
-        SYSTEM_PROMPT,
-        USER_PROMPT_TEMPLATE.format(text=text),
+        prompts.extraction_system,
+        prompts.extraction_user.format(text=text),
         provider=provider,
         model=os.getenv("EXTRACTION_MODEL") or None,
         max_tokens=EXTRACTION_MAX_TOKENS,
@@ -449,5 +396,7 @@ if __name__ == "__main__":
             "for patients with severe chronic kidney disease."
         ),
     }
-    result = extract_from_chunk(sample, use_cache=False)
+    from domains import use_domain
+    with use_domain("medical"):
+        result = extract_from_chunk(sample, use_cache=False)
     print(json.dumps(result.model_dump(), indent=2))
