@@ -129,10 +129,10 @@ def retrieve_subgraph(
     Strategy
     --------
     1. If target_relations is non-empty → _intent_aware_subgraph()
-       Runs a directed, relation-filtered Cypher per seed entity and joins
-       Evidence nodes to return per-edge (doc_source, doc_page, excerpt).
+       Runs a relation-filtered Cypher per seed entity (either direction) and
+       joins Evidence nodes to return per-edge (doc_source, doc_page, excerpt).
 
-    2. Else → _induced_subgraph() (classic fallback)
+    2. Else, or if (1) found nothing → _induced_subgraph() (classic fallback)
        1–2 hop expansion, returns all edges in the induced node set.
        Used for gds_augmented, multi-hop topology queries, or when the planner
        could not identify a specific relationship intent.
@@ -185,14 +185,19 @@ def retrieve_subgraph(
             target_labels=target_labels,
             max_edges=max_edges,
         )
-        subgraph.intent_aware = True
-        # Evidence chunks (chunk_ids) are already embedded per-edge; also expose list
-        subgraph.evidence_chunks = list({
-            f"{e.doc_source}:{e.doc_page}"
-            for e in subgraph.edges
-            if e.doc_source
-        })
-        return subgraph, generated_cyphers
+        if subgraph.edges:
+            subgraph.intent_aware = True
+            # Evidence chunks (chunk_ids) are already embedded per-edge; also expose list
+            subgraph.evidence_chunks = list({
+                f"{e.doc_source}:{e.doc_page}"
+                for e in subgraph.edges
+                if e.doc_source
+            })
+            return subgraph, generated_cyphers
+        # The planner's guess at the relation found nothing (wrong relation,
+        # or the fact is stored under another type): use the neighbourhood
+        # instead of answering with no graph context at all.
+        print("[graph_retriever] Intent-aware query empty, falling back to induced subgraph")
 
     # ── Fallback: induced-subgraph (classic) ─────────────────────────────────
     multi_hop = route in ("hybrid_multi", "gds_augmented", "multi_hop")
@@ -264,44 +269,46 @@ def _intent_aware_subgraph(
 ) -> "RetrievedSubgraph":
     """
     Execute a targeted Cypher query that:
-      1. Traverses ONLY the requested relation types from every seed node.
-      2. Optionally filters target nodes by label.
-      3. Joins Evidence nodes in the same query to fetch (doc_source, doc_page,
-         excerpt) per edge — no second round-trip needed.
+      1. Traverses ONLY the requested relation types touching a seed node, in
+         either direction. Questions name either end of a relation: "what
+         drugs treat diabetes?" seeds on the disease, but TREATS points from
+         the drug to the disease.
+      2. Optionally filters the node at the other end by label.
+      3. Returns every edge in its stored direction (subject → object), and
+         joins its Evidence (doc_source, doc_page, excerpt) in the same query.
       4. Union-merges results from all seed names, sorted by confidence DESC.
 
-    Falls back to an Evidence-less variant if the Evidence join returns nothing.
+    Returns an empty subgraph if nothing matches; the caller then falls back
+    to the induced subgraph.
     """
     # Build safe relation-type string for Cypher (already validated upstream)
     rel_types = "|".join(target_relations)  # e.g. "CAUSES|HAS_SYMPTOM"
 
-    # Core targeted query with Evidence join
     targeted_cypher = f"""
     UNWIND $names AS seed_name
-    MATCH (seed {{name: seed_name}})-[r:{rel_types}]->(target)
+    MATCH (seed {{name: seed_name}})-[r:{rel_types}]-(other)
     WHERE r.confidence > $min_conf
-      AND any(l IN labels(seed) WHERE l IN $entity_labels)
-      AND NOT target:Chunk AND NOT target:Document AND NOT target:Evidence
-      AND (size($target_labels) = 0 OR any(lbl IN labels(target) WHERE lbl IN $target_labels))
-    OPTIONAL MATCH (seed)-[:HAS_EVIDENCE]->(ev:Evidence)
-              -[:FROM_CHUNK]->(c:Chunk)
-    WHERE ev.predicate IN $target_relations
-      AND ev.object = target.name
+      AND any(l IN labels(seed)  WHERE l IN $entity_labels)
+      AND any(l IN labels(other) WHERE l IN $entity_labels)
+      AND (size($target_labels) = 0 OR any(lbl IN labels(other) WHERE lbl IN $target_labels))
+    WITH DISTINCT r, startNode(r) AS a, endNode(r) AS b
+    OPTIONAL MATCH (a)-[:HAS_EVIDENCE]->(ev:Evidence)-[:FROM_CHUNK]->(c:Chunk)
+    WHERE ev.predicate = type(r) AND ev.object = b.name
     RETURN DISTINCT
-        seed.name                            AS source,
-        labels(seed)[0]                      AS source_label,
-        coalesce(seed.confidence, 0.8)       AS source_conf,
-        seed.pages                           AS source_pages,
-        seed.umls_cui                        AS source_umls,
-        seed.mesh_id                         AS source_mesh,
+        a.name                               AS source,
+        labels(a)[0]                         AS source_label,
+        coalesce(a.confidence, 0.8)          AS source_conf,
+        a.pages                              AS source_pages,
+        a.umls_cui                           AS source_umls,
+        a.mesh_id                            AS source_mesh,
         type(r)                              AS relation,
         coalesce(r.confidence, 0.8)          AS rel_conf,
         r.sources                            AS sources,
         r.page_numbers                       AS pages,
         r.stage                              AS stage,
-        target.name                          AS target,
-        labels(target)[0]                    AS target_label,
-        coalesce(target.confidence, 0.8)     AS target_conf,
+        b.name                               AS target,
+        labels(b)[0]                         AS target_label,
+        coalesce(b.confidence, 0.8)          AS target_conf,
         coalesce(c.source, '')               AS doc_source,
         coalesce(c.page, 0)                  AS doc_page,
         coalesce(ev.excerpt, '')             AS excerpt
@@ -310,11 +317,11 @@ def _intent_aware_subgraph(
     """
 
     rows = client.run_query(targeted_cypher, {
-        "names":           names, "entity_labels": _entity_labels(),
-        "min_conf":        _CONFIDENCE_THRESHOLD,
-        "target_labels":   target_labels,
-        "target_relations": target_relations,
-        "max_edges":       max_edges,
+        "names":         names,
+        "entity_labels": _entity_labels(),
+        "min_conf":      _CONFIDENCE_THRESHOLD,
+        "target_labels": target_labels,
+        "max_edges":     max_edges,
     })
 
     if rows:
@@ -324,54 +331,6 @@ def _intent_aware_subgraph(
         )
         return _rows_to_subgraph(rows, names, include_provenance=True)
 
-    # ── Fallback: same traversal but without Evidence join ───────────────────
-    # Handles the case where Evidence nodes haven't been written yet.
-    print(
-        f"[graph_retriever] Targeted+Evidence query empty; "
-        f"retrying without Evidence join for relations={target_relations}"
-    )
-    fallback_cypher = f"""
-    UNWIND $names AS seed_name
-    MATCH (seed {{name: seed_name}})-[r:{rel_types}]->(target)
-    WHERE r.confidence > $min_conf
-      AND any(l IN labels(seed) WHERE l IN $entity_labels)
-      AND NOT target:Chunk AND NOT target:Document AND NOT target:Evidence
-      AND (size($target_labels) = 0 OR any(lbl IN labels(target) WHERE lbl IN $target_labels))
-    RETURN DISTINCT
-        seed.name                            AS source,
-        labels(seed)[0]                      AS source_label,
-        coalesce(seed.confidence, 0.8)       AS source_conf,
-        seed.pages                           AS source_pages,
-        seed.umls_cui                        AS source_umls,
-        seed.mesh_id                         AS source_mesh,
-        type(r)                              AS relation,
-        coalesce(r.confidence, 0.8)          AS rel_conf,
-        r.sources                            AS sources,
-        r.page_numbers                       AS pages,
-        r.stage                              AS stage,
-        target.name                          AS target,
-        labels(target)[0]                    AS target_label,
-        coalesce(target.confidence, 0.8)     AS target_conf,
-        ''                                   AS doc_source,
-        0                                    AS doc_page,
-        ''                                   AS excerpt
-    ORDER BY rel_conf DESC
-    LIMIT $max_edges
-    """
-    rows = client.run_query(fallback_cypher, {
-        "names":         names, "entity_labels": _entity_labels(),
-        "min_conf":      _CONFIDENCE_THRESHOLD,
-        "target_labels": target_labels,
-        "max_edges":     max_edges,
-    })
-
-    if rows:
-        print(
-            f"[graph_retriever] Fallback (no Evidence) returned {len(rows)} rows"
-        )
-        return _rows_to_subgraph(rows, names, include_provenance=True)
-
-    # Nothing found at all — return empty and let the caller fall back to vector
     print(
         f"[graph_retriever] No targeted results for "
         f"entities={names}, relations={target_relations}"
