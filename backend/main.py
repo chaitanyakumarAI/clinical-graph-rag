@@ -576,7 +576,15 @@ def ingest(
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
     t0           = time.time()
-    file_bytes   = file.file.read()
+    # Read at most one byte past the limit, so a huge upload is never held in memory
+    max_mb       = float(os.getenv("MAX_UPLOAD_MB", "50"))
+    max_bytes    = int(max_mb * 1024 * 1024)
+    file_bytes   = file.file.read(max_bytes + 1)
+    if len(file_bytes) > max_bytes:
+        raise HTTPException(status_code=413,
+                            detail=f"File is larger than {max_mb:g} MB (set MAX_UPLOAD_MB to change the limit)")
+    if not file_bytes.startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="The file is not a PDF (it has no %PDF header)")
     sha256       = hashlib.sha256(file_bytes).hexdigest()
     neo4j        = get_neo4j()
 
