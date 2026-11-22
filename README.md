@@ -1,20 +1,30 @@
-# Medical Graph RAG for Clinical Reasoning
+# Graph RAG for Troubleshooting and Clinical Reasoning
 
-A hybrid **knowledge graph + vector search** RAG system for answering medical questions
-from your own PDFs. It extracts drugs, diseases, symptoms, genes and their relationships
-into a Neo4j knowledge graph, stores text chunks in Qdrant, and answers questions with
-citations to the exact file and page.
+A hybrid **knowledge graph + vector search** RAG system that answers questions from your
+own PDFs, with citations to the exact file and page. It extracts entities and their
+relationships into a Neo4j knowledge graph, stores text chunks in Qdrant, and combines
+both when it answers.
+
+It runs in two **domains** with the same pipeline, switchable in the UI:
+
+- **Device troubleshooting** (default, *FixGraph*): product manuals and service guides →
+  problems and error codes, their causes, fixes, parts, tools and safety warnings.
+  *"My washer shows E21 and won't drain: why, and how do I fix it?"*
+- **Medical** (the original project): guidelines and drug references → drugs, diseases,
+  symptoms, side effects, genes. *"Which diabetes drugs interact with blood-pressure
+  medications?"*
 
 > **About this fork.** The original project is by
 > [DongaShanmukhaSivaVenkataSai](https://github.com/DongaShanmukhaSivaVenkataSai/Medical-Graph-RAG-for-Clinical-Reasoning-),
 > whose commits are kept unchanged at the start of this history. This fork adds tests
-> and CI, Docker Compose, several correctness fixes and an answer-completeness check;
-> see [Changes in this fork](#changes-in-this-fork).
+> and CI, Docker Compose, several correctness fixes, an answer-completeness check, a
+> redesigned UI and pluggable domains (device troubleshooting is new; medical is the
+> original); see [Changes in this fork](#changes-in-this-fork).
 
 Because facts from every PDF land in one shared graph, the system can answer questions
-whose answer is spread across several documents. For example, *"Which diabetes drugs
-interact with blood-pressure medications?"* needs the drug list from one PDF and the
-interactions from another.
+whose answer is spread across several documents. For example, *"My AquaWash 7 shows E60
+during Wi-Fi setup with my Nimbus X2 router: what do I change?"* needs the error from the
+washer manual and the router setting from the router guide.
 
 ```
           ┌────────────── Ingestion ──────────────┐
@@ -29,13 +39,36 @@ Question ──► rewrite ──► vector search ──► spot entities ─�
 
 ---
 
+## Domains
+
+Everything specific to a subject area lives in one **domain pack** in
+[`domains/`](domains): entity and relation types, which relations may join which types
+(the ontology), every LLM prompt, abbreviations, example questions, and the colour and
+shape the UI gives each type. The ingestion, retrieval, graph and UI code is shared.
+
+| | Device troubleshooting (`devices`) | Medical (`medical`) |
+|---|---|---|
+| Entity types | Problem, ErrorCode, Cause, Fix, Part, Tool, SafetyWarning, Device, Component, Setting | Disease, Drug, Symptom, SideEffect, Organ, Gene, Protein … (15) |
+| Reasoning | problem / error code → cause → fix (+ parts, tools, warnings) | symptom → disease → treatment (+ interactions, contraindications) |
+| Sample PDFs | [`data/pdfs/devices/`](data/pdfs/devices) (washer, router, laptop) | [`data/pdfs/`](data/pdfs) (diabetes, hypertension, interactions) |
+| Qdrant collection | `device_chunks` | `medical_chunks` |
+| Extras | — | UMLS / MeSH / RxNorm linking, PrimeKG enrichment |
+
+**Switching:** the domain switcher in the sidebar, or per API request with the
+`X-Domain: medical` header (or `?domain=medical`), or the default for the whole server
+with `DOMAIN=` in `.env`. Both domains share one Neo4j database: their entity labels are
+disjoint and every query is limited to the active domain's labels, so their graphs never
+mix. A new domain is one new file; see [`docs/ADDING_A_DOMAIN.md`](docs/ADDING_A_DOMAIN.md).
+
+---
+
 ## Features
 
 | Area | What it does |
 |---|---|
-| **Ingestion** | PDF → chunks → LLM extraction of 15 entity types and 16 relation types, with grounding checks (an entity must appear in the text) and ontology validation of every triple |
+| **Ingestion** | PDF → chunks → LLM extraction of the domain's entity and relation types, with grounding checks (an entity must appear in the text) and ontology validation of every triple (a triple written backwards is swapped) |
 | **Provenance** | Every node and edge records its source document, page and chunk; `Evidence` nodes link each relation to the sentence that supports it |
-| **Query rewriting** | Fixes typos, expands abbreviations (*T2DM*, *BP*, *AF*) and splits multi-part questions into sub-queries before retrieval |
+| **Query rewriting** | Fixes typos, expands abbreviations (*T2DM*, *BP*; *BT*, *FW*) and splits multi-part questions into sub-queries before retrieval |
 | **Adaptive routing** | An LLM planner picks a route per question: `vector_only`, `hybrid_single`, `hybrid_multi` or `gds_augmented` |
 | **Hybrid retrieval** | Qdrant semantic search + intent-aware Cypher (only the relation types the question asks about) + optional LLM-generated Cypher, run in a read-only transaction |
 | **Reranking** | BGE cross-encoder fuses graph paths and document chunks into one ranked context |
@@ -142,7 +175,9 @@ All settings live in `.env`. Only the database URLs and one LLM key are required
 | `EMBED_MODEL` | `BAAI/bge-base-en-v1.5` | Chunk embeddings |
 | `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3` | Cross-encoder reranker |
 | `CYPHER_TIMEOUT_SECONDS` | `10` | Server-side timeout for LLM-generated Cypher |
-| `QDRANT_COLLECTION` | `medical_chunks` | Vector collection name |
+| `DOMAIN` | `devices` | Default domain when a request names none (`devices` or `medical`) |
+| `QDRANT_COLLECTION_<DOMAIN>` | from the pack | Override one domain's collection, e.g. `QDRANT_COLLECTION_MEDICAL` |
+| `MAX_UPLOAD_MB` | `50` | Largest PDF `POST /ingest` accepts |
 | `UMLS_API_KEY` | — | Optional UMLS identifier linking |
 
 Long PDFs on free-tier APIs: see **Rate limits** in [STARTUP.md](STARTUP.md).
@@ -154,8 +189,9 @@ Long PDFs on free-tier APIs: see **Rate limits** in [STARTUP.md](STARTUP.md).
 ### Ingest from the command line
 
 ```bash
-python run_stage1.py --pdf data/pdfs/diabetes_management_guide.pdf
-python run_stage1.py --pdf-dir data/pdfs/ --chunk-tokens 1024   # fewer LLM calls for long PDFs
+python run_stage1.py --pdf-dir data/pdfs/devices                 # device manuals (default domain)
+python run_stage1.py --pdf-dir data/pdfs/ --domain medical         # the medical samples
+python run_stage1.py --pdf my.pdf --chunk-tokens 1024              # fewer LLM calls for long PDFs
 python run_stage1.py --pdf my.pdf --dry-run --output-json out.json
 ```
 
@@ -163,7 +199,7 @@ Each PDF becomes its own document (identified by the SHA-256 of the file), and P
 are already ingested are skipped. If the LLM quota runs out mid-run, nothing is written.
 Re-running the same command later resumes from the cache in `.cache/extractions/`.
 
-Optional Stage 2 enriches the graph with [PrimeKG](https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/IXA7BM):
+Optional Stage 2 (medical domain only) enriches the graph with [PrimeKG](https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/IXA7BM):
 
 ```bash
 python run_stage2.py --nodes data/seed/primekg_nodes.csv --edges data/seed/primekg_edges.csv
@@ -173,12 +209,17 @@ python run_stage2.py --nodes data/seed/primekg_nodes.csv --edges data/seed/prime
 
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/domains` | Available domains and the default |
+| `GET` | `/domain` | The active domain's entity types, colours, shapes and example questions |
 | `POST` | `/query` | Ask a question; returns the answer, route, rewritten query, graph paths, provenance and contexts |
 | `POST` | `/ingest` | Upload a PDF (`chunk_tokens`, `provider`, `link_ids` query parameters) |
 | `GET` | `/documents` | List ingested documents |
 | `DELETE` | `/documents/{sha256}` | Remove a document from Neo4j and Qdrant |
 | `GET` | `/graph/explore` · `/graph/subgraph` · `/graph/node/{name}` · `/graph/stats` | Graph exploration |
 | `GET` | `/health` | Health check |
+
+Every endpoint works in the domain named by the `X-Domain` header (or `?domain=`), else
+the `DOMAIN` default.
 
 ```bash
 curl -X POST localhost:8000/query -H 'Content-Type: application/json' \
@@ -249,7 +290,7 @@ focused commits. Design details and trade-offs are in
 
 | Change | Before | After |
 |---|---|---|
-| **Tests + CI** | `pytest` collected 0 tests; no CI | 123 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
+| **Tests + CI** | `pytest` collected 0 tests; no CI | 166 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
 | **Provenance across documents** (bug) | Ingesting a second PDF **overwrote** `sources` / `chunk_ids` / `pages` on shared nodes and edges; confidence drifted towards the latest PDF | Lists are unioned (plain Cypher, no APOC); confidence is the max; deleting a document removes only its provenance and Evidence |
 | **One Document per PDF in the CLI** (bug) | `run_stage1.py --pdf-dir` put all chunks under one Document named after the first PDF, so facts from the other PDFs were **cited as the wrong file** | Each PDF gets its own Document (sha256 + filename) like `POST /ingest`; already-ingested PDFs are skipped |
 | **Sub-query cleaning** (bug) | One non-string sub-query from the LLM failed validation and discarded the whole rewrite | Bad items are dropped, the rest are kept |
@@ -260,6 +301,14 @@ focused commits. Design details and trade-offs are in
 | **Answer completeness check** | Multi-hop answers dropped parts of the question even though context recall was 1.0 | After the draft, an LLM check lists the question's parts; for up to 2 missing parts it retrieves more and regenerates once. +1 LLM call (+2 when repairing). Measured: detects the gap, no measurable gain yet (below) |
 | **Graph Explorer** (bug) | Drew **nothing**: `/graph/explore` returned edges to nodes outside the page (125 of 240), and Cytoscape refuses a graph with a dangling edge. The query highlight never applied and the document filter matched 0 nodes | Only drawable edges are returned (neighbours added for a type filter); highlight and document filter work; legend with counts, empty/error states |
 | **UI** | Below 768px there was no navigation at all; switching pages lost the answer and any upload in progress; answers shown as raw Markdown; dashboard showed "0 nodes" when the backend was down | Tab bar on phones, keyboard-accessible controls, live backend status, rendered answers with highlighted citations, completeness result and example questions, clear error states |
+| **Domain packs** | Medical types, prompts and examples were copied by hand into 12 files (five copies of the entity list) | One pack per domain in `domains/`; switch per request (UI switcher, `X-Domain`) or with `DOMAIN`. New default domain: device troubleshooting. The medical prompts were moved verbatim (hash-checked), so the existing extraction cache still hits |
+| **Intent-aware retrieval** (bug) | Only followed edges *out of* the seed: "What drugs treat type 2 diabetes?" seeds on the disease, but `TREATS` points into it, so it found **0 edges** and gave no graph context | Either direction, label filter on the far end, falls back to the induced subgraph when empty. Same question: 4 drugs with document and page |
+| **GDS scope** (bug) | Projected `*`, so PageRank ranked text chunks; one projection name shared by all requests | Only the domain's entities and relations; a projection per request |
+| **Reranking graph facts** | The cross-encoder scored `A --[TREATS]--> B` | Facts scored as sentences ("Metformin treats …"); relevant-vs-irrelevant score gap +0.22 → +0.43 on a side-effects question |
+| **Extraction** | Backwards triples dropped; cache stored validated output | Backwards triples swapped; cache stores the raw reply, so validation can change for free |
+| **Deduplicator** (bug) | Fuzzy-merged names one digit apart: "AquaWash 7" into "AquaWash 8", "Type 1" into "Type 2 Diabetes" | Fuzzy merges only between names of the same type with identical numbers |
+| **Entity linker** | Short names matched inside longer ones: "ram" → "Quick 30 Program", "led" → "Disabled" | Names of 4 characters or less must match whole words |
+| **Uploads, source map** | Whole upload read into memory, extension trusted; filename map rebuilt on every query | `MAX_UPLOAD_MB` limit (413) and `%PDF` header check; map cached and invalidated on ingest/delete |
 | **UI redesign** | GitHub-style dark page, emoji icons, everything in one card; graph nodes all the same shape, so 15 types were told apart by colour alone | Light and dark themes (follows the OS, with a toggle); search-first Ask page with the answer beside its sources; full-height graph with one colour-blind-checked colour **and** a shape per entity type, relation names on hover, a details drawer; Documents and Overview pages with tables and sorted bar charts |
 
 ### Measured effect of the completeness check
@@ -303,6 +352,7 @@ re-searching. Total spend for this measurement: ingestion ≈ 40k tokens, answer
 ## Project structure
 
 ```
+domains/                   Domain packs: devices.py, medical.py (schema, ontology, prompts, UI config)
 backend/main.py            FastAPI app — /query pipeline, /ingest, graph and document endpoints
 llm/                       Shared LLM client: providers, rate limiter, retries, usage tracking
 ingestion/                 PDF parsing, chunking, embedding, LLM extraction, dedup, ID linking
@@ -314,8 +364,11 @@ enrichment/                Stage 2 PrimeKG matching and edge import
 evaluation/                RAGAS runner, comparison script, test set, report generator, results
 frontend/                  React + Vite UI (query, upload, graph explorer, stats)
 data/pdfs/                 Sample medical PDFs and test questions
+data/pdfs/devices/         Sample device manuals, their generator script and test questions
 tests/                     pytest suite (fake LLM, API tests, optional live Neo4j test)
 docs/ARCHITECTURE_NOTES.md How the pipeline works, step by step, with design trade-offs
+docs/IMPROVEMENT_PLAN.md   Survey of every part of the project and the prioritised plan
+docs/ADDING_A_DOMAIN.md    How to add a new subject area
 run_stage1.py, run_stage2.py   CLI ingestion and enrichment
 Dockerfile, docker-compose.yml, frontend/Dockerfile   Container setup
 STARTUP.md                 Detailed setup, rate-limit tuning and troubleshooting
@@ -338,4 +391,5 @@ More in [STARTUP.md](STARTUP.md#troubleshooting).
 ---
 
 > **Disclaimer:** this is a research and educational project. Its answers are not medical
-> advice and must not be used for clinical decisions.
+> advice and must not be used for clinical decisions. The device manuals are synthetic,
+> for fictional products; follow your real product's manual and safety instructions.

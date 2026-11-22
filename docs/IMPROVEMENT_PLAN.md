@@ -6,6 +6,7 @@ sentence-transformers, OpenAI-compatible LLM client, React + Vite + Cytoscape +
 Recharts). No new frameworks or databases.
 
 Priority: **P1** = do now, **P2** = do if time allows, **P3** = noted only.
+✅ = done (each one is a commit on the `improvements` branch; see README → Changes in this fork).
 
 ---
 
@@ -93,30 +94,32 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 1.1 | Prompt, types and examples hard-coded (see §0) | Build from the domain pack | P1 |
+| 1.1 | Prompt, types and examples hard-coded (see §0) | Build from the domain pack | P1 ✅ |
 | 1.2 | Relations with an ontology direction error are dropped (`_is_type_consistent`) even though the validator already knows the fix | Swap subject/object when `suggested_predicate` is set; merge a swap that duplicates a triple, keeping the higher confidence | P1 ✅ |
 | 1.2b | The cache stored results *after* validation, so any validation change needed new LLM calls to take effect | Cache the raw LLM reply and validate on load. Old cache files have the same shape and still load (checked: all 12 medical chunks hit) | P1 ✅ |
 | 1.3 | Relation endpoints skip the grounding check: `upsert_relation` MERGEs both nodes, so a relation can bring back a node the entity filter dropped | **Measured, not adopted.** On the medical cache it would drop 12 of 173 relations, nearly all true facts stated through a pronoun ("It also treats heart failure") or in other words ("pregnant patients" for "pregnancy"). A document-level check (endpoint must be an entity somewhere in the same document) is the better rule | P2 |
 | 1.4 | Chunker splits on character count, so sentences are cut mid-word | Snap the window end back to the nearest sentence/paragraph break. Changes every chunk's text, so every cached extraction would miss on re-ingest; do it together with the next planned re-ingest | P2 |
 | 1.5 | `pdf_parser` keeps headers/footers and page numbers repeated on every page | Drop lines that repeat on ≥ 60 % of pages | P2 |
-| 1.6 | Abbreviation map in `deduplicator.py` is medical | Move to the pack | P1 |
+| 1.6 | Abbreviation map in `deduplicator.py` is medical | Move to the pack | P1 ✅ |
+| 1.6b | **Bug:** the deduplicator fuzzy-merged any two names scoring ≥ 90, whatever their type. A one-digit difference scores that high: "AquaWash 7"/"AquaWash 8" 90 (the sample washer manual names both), "Type 1 Diabetes"/"Type 2 Diabetes" 93, "Stage 3 …"/"Stage 4 Chronic Kidney Disease" 97 | Fuzzy-merge only names of the same type whose numbers are identical | P1 ✅ |
+| 1.6c | `normalize_name` title-cases every word, which mangles product names: "AquaWash" → "Aquawash", "USB-C" → "Usb-c", "eGFR" → "Egfr" | Capitalise only all-lowercase words. Renames some existing medical nodes, so pair it with the next re-ingest | P2 |
 | 1.7 | Extraction runs chunks strictly one by one | Keep sequential for free tier; optional `EXTRACTION_CONCURRENCY` for paid keys (the rate limiter already exists) | P3 |
 
 ## 2. Graph store (`graph/`)
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 2.1 | `NODE_LABELS` / `RELATION_TYPES` duplicated | Read from the pack | P1 |
-| 2.2 | UMLS/MeSH/RxNorm indexes created for every domain | Only create ID indexes the pack declares | P1 |
-| 2.3 | `get_source_map` scans every Document→Chunk pair on every query | Cache it and invalidate on ingest/delete (same pattern as the entity-linker cache) | P1 |
-| 2.4 | GDS uses one projection name `rag_live` for every request; two concurrent queries can drop each other's projection | Unique projection name per request (uuid suffix), always dropped in `finally` | P1 |
+| 2.1 | `NODE_LABELS` / `RELATION_TYPES` duplicated | Read from the pack | P1 ✅ |
+| 2.2 | UMLS/MeSH/RxNorm indexes created for every domain | Only create ID indexes the pack declares | P1 ✅ |
+| 2.3 | `get_source_map` scans every Document→Chunk pair on every query | Cache it and invalidate on ingest/delete (same pattern as the entity-linker cache) | P1 ✅ |
+| 2.4 | GDS uses one projection name `rag_live` for every request; two concurrent queries can drop each other's projection | Unique projection name per request (uuid suffix), always dropped in `finally` | P1 ✅ |
 | 2.5 | No uniqueness constraint on `Document.sha256` / `Chunk.chunk_id` (only indexes) | Use constraints so a double upload cannot create duplicates | P2 |
 
 ## 3. Vector store (`vector/`)
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 3.1 | Collection name `medical_chunks` | From the pack (`QDRANT_COLLECTION` still overrides) | P1 |
+| 3.1 | Collection name `medical_chunks` | From the pack (`QDRANT_COLLECTION` still overrides) | P1 ✅ |
 | 3.2 | Search returns every chunk regardless of document | Optional `source` filter, so the UI's document filter also limits retrieval | P2 |
 
 ## 4. Query pipeline (`pipeline/`)
@@ -125,11 +128,11 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 |---|---|---|---|
 | 4.0 | **Bug:** intent-aware retrieval only follows edges *out of* the seed and filters the label of the far end. "What drugs treat type 2 diabetes?" seeds on the disease, but `TREATS` points *into* it, so nothing matches — and an empty result returns no graph context at all instead of falling back to the induced subgraph | Match the relation in either direction, filter the label of the *other* node, keep the edge's real direction, fall back to the induced subgraph when empty | P1 ✅ |
 | 4.0b | GDS projects `"*"`, so PageRank and similarity run over Chunk / Document / Evidence nodes too (text chunks rank as "influential entities"); the Cypher shortest-path fallback walks through Chunk nodes | Project only the domain's entity labels and relation types; restrict the fallback path to entity nodes (done with the domain switch) | P1 ✅ |
-| 4.1 | All prompts say "medical" and use medical examples | Each pack has its own prompts | P1 |
-| 4.2 | Planner's relation allow-list is a third copy | Use the pack | P1 |
-| 4.3 | Entity linker tier 2 uses `partial_ratio`, so short names ("AF", "ACE") match any longer name containing them | Use `token_sort_ratio` for names ≤ 4 chars and keep `partial_ratio` for longer ones; add tests | P1 |
+| 4.1 | All prompts say "medical" and use medical examples | Each pack has its own prompts | P1 ✅ |
+| 4.2 | Planner's relation allow-list is a third copy | Use the pack | P1 ✅ |
+| 4.3 | Entity linker tier 2 uses `partial_ratio`, so short names ("AF", "ACE") match any longer name containing them | Use `token_sort_ratio` for names ≤ 4 chars and keep `partial_ratio` for longer ones; add tests | P1 ✅ |
 | 4.4 | `EMBED_MODEL` defaults differ: BGE in `embedder.py`, MiniLM in `entity_linker.py`; setting the variable changes both | Separate `LINKER_EMBED_MODEL` variable | P2 |
-| 4.5 | Reranker scores triples written as `A --[TREATS]--> B` with a cross-encoder trained on sentences | Verbalise triples ("Metformin treats type 2 diabetes") using the pack's relation descriptions before scoring | P1 |
+| 4.5 | Reranker scores triples written as `A --[TREATS]--> B` with a cross-encoder trained on sentences | Verbalise triples ("Metformin treats type 2 diabetes") using the pack's relation descriptions before scoring | P1 ✅ |
 | 4.6 | Reranker mixes Qdrant cosine and graph confidence on one 0.4 weight | Min-max normalise each source's first-stage score before fusing | P2 |
 | 4.7 | Spotting, planning and rewriting are three sequential LLM calls | Run spotting and planning in parallel threads (both only need the chunks) — lower latency, same quota | P2 |
 | 4.8 | Completeness check always costs an extra call on multi-part questions | Make it a request option, default on only for `hybrid_multi` (already partly the case) | P3 |
@@ -146,8 +149,8 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 | # | Finding | Improvement | P |
 |---|---|---|---|
 | 6.1 | `query()` is ~250 lines in one function | Split into `_retrieve`, `_graph_context`, `_answer`, `_provenance` helpers (no behaviour change, covered by existing API tests) | P2 |
-| 6.2 | No `/domain` endpoint | Add (see §0) | P1 |
-| 6.3 | `/ingest` has no upload size or type check | Reject non-PDF and files over `MAX_UPLOAD_MB` with 413/415 | P1 |
+| 6.2 | No `/domain` endpoint | Add (see §0) | P1 ✅ |
+| 6.3 | `/ingest` has no upload size or type check | Reject non-PDF and files over `MAX_UPLOAD_MB` with 413/415 | P1 ✅ |
 | 6.4 | `allow_origins=["*"]` and unauthenticated delete/purge | `CORS_ORIGINS` env (default localhost:5173); optional `ADMIN_TOKEN` header for destructive endpoints | P2 |
 | 6.5 | Misplaced comment about `/ingest` threads above `_merge_round_robin` | Move it | P3 |
 
@@ -155,8 +158,8 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 7.1 | `entityTypes.js` and example questions are medical | Load from `GET /domain`; keep the colour-blind-checked palette and shape logic | P1 |
-| 7.2 | Title, favicon text, hero copy say "Clinical" | From the pack (`title`, `tagline`) | P1 |
+| 7.1 | `entityTypes.js` and example questions are medical | Load from `GET /domain`; keep the colour-blind-checked palette and shape logic | P1 ✅ |
+| 7.2 | Title, favicon text, hero copy say "Clinical" | From the pack (`title`, `tagline`) | P1 ✅ |
 | 7.3 | No query history | Keep the last 10 questions in `localStorage` (try/catch), shown under the composer | P2 |
 | 7.4 | Answer cannot be exported | "Copy as Markdown" with citations | P3 |
 
@@ -164,15 +167,15 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 8.1 | `testset.json` is medical | One test set per domain: `evaluation/testsets/<domain>.json`; runner takes `--domain` | P1 |
+| 8.1 | `testset.json` is medical | One test set per domain: `evaluation/testsets/<domain>.json`; runner takes `--domain` | P1 ✅ |
 | 8.2 | A full RAGAS run uses a lot of quota | Keep `--subset`; add `--dry-run` that prints how many LLM calls a run would make | P2 |
 
 ## 9. Tests and CI
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 9.1 | Tests import medical types directly | Parametrise the schema tests over every domain pack | P1 |
-| 9.2 | No tests for the chunker, ontology validator or deduplicator | Add small unit tests | P1 |
+| 9.1 | Tests import medical types directly | Parametrise the schema tests over every domain pack | P1 ✅ |
+| 9.2 | No tests for the chunker, ontology validator or deduplicator | Add small unit tests (writing them found 1.6b) | P1 ✅ |
 | 9.3 | No frontend tests | Out of scope (would add a test framework = new stack); lint + build stay the frontend check | P3 |
 
 ## 10. Packaging and ops
@@ -180,7 +183,7 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 | # | Finding | Improvement | P |
 |---|---|---|---|
 | 10.1 | `requirements.txt` has only `>=` bounds, builds not reproducible | Add upper bounds on the major version (`fastapi>=0.111,<1`) — same packages | P2 |
-| 10.2 | `docker-compose.yml` has no `DOMAIN` | Pass `DOMAIN` through to the backend | P1 |
+| 10.2 | `docker-compose.yml` has no `DOMAIN` | Nothing to change: the backend service already loads `env_file: .env`, so `DOMAIN` reaches it | P1 ✅ |
 | 10.3 | `test_connection.py`, `test_get_source_map.py` at the root look like tests but need live services | Move to `scripts/` (ask first: this moves files) | P3 |
 
 ## 11. Documentation

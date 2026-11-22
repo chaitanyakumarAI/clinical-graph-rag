@@ -1,4 +1,4 @@
-# Architecture Notes — Medical Graph RAG
+# Architecture Notes — Graph RAG (medical and device troubleshooting)
 
 Study notes on how this codebase actually works, written from the code (not the
 README). File references are `path:line` or `path` + function name.
@@ -304,7 +304,7 @@ ingestion, rewrite on, check off → on, same judges):
 
 * *(Fixed in this fork)* No tests: `test_connection.py` and `test_get_source_map.py`
   are scripts that need a live Neo4j (`pytest` collected 0 tests), and no CI. Now
-  `tests/` has 119 tests and `.github/workflows/ci.yml` runs them.
+  `tests/` has 166 tests and `.github/workflows/ci.yml` runs them.
 * *(Fixed in this fork)* `run_stage1.py --pdf-dir` put all PDFs under one Document,
   so citations named the wrong file (see §2).
 * `requirements.txt` uses only `>=` lower bounds, so a fresh install on 2026-11-18
@@ -319,11 +319,11 @@ ingestion, rewrite on, check off → on, same judges):
 * Unauthenticated destructive endpoints (`DELETE /documents/{sha}`,
   `POST /documents/purge-legacy`) and `allow_origins=["*"]`. Fine for a local demo,
   not for deployment.
-* Entity linker tier 2 uses `partial_ratio`, so short terms ("ACE", "AF") can fuzzy-match
+* *(Fixed in this fork)* Entity linker tier 2 used `partial_ratio`, so short terms ("ACE", "AF") could fuzzy-match
   any longer name that contains them.
-* GDS uses one fixed projection name (`rag_live`) for every request, so two concurrent
-  GDS queries can drop each other's projection.
-* `get_source_map` scans every Document→Chunk pair on every query.
+* *(Fixed in this fork)* GDS used one fixed projection name (`rag_live`) for every request, so two concurrent
+  GDS queries could drop each other's projection.
+* *(Fixed in this fork)* `get_source_map` scanned every Document→Chunk pair on every query.
 * `EMBED_MODEL` defaults to BGE in `ingestion/embedder.py` but to MiniLM in
   `pipeline/entity_linker.py`; setting the variable changes both.
 * `backend/main.py:404`: a comment about `/ingest` running in a worker thread sits above
@@ -331,6 +331,46 @@ ingestion, rewrite on, check off → on, same judges):
 * The reranker scores graph triples written as `A --[TREATS]--> B` with a cross-encoder
   trained on natural-language passages, and mixes Qdrant cosine scores with graph
   confidences on the same 0.4 weight.
+
+---
+
+## 9b. Domain packs (fork addition)
+
+Everything subject-specific is in `domains/<name>.py` as a `DomainPack`
+(`domains/base.py`): entity types (with UI colour slot and Cytoscape shape),
+relation types with their domain/range (the ontology), the nine LLM prompts,
+abbreviations, example questions, the Qdrant collection and optional features.
+Two packs exist: `devices` (default) and `medical` (the original schema and
+prompts, moved verbatim: their SHA-256 hashes and the extraction-cache
+fingerprint `0c1995f28425` are unchanged, so the existing cache still hits).
+
+**Which pack is active.** `domains.get_domain()` reads a `ContextVar`, falling back
+to `DOMAIN` and then `devices`. The API sets it per request in an app-wide async
+dependency (`backend/main.py` `select_domain`, from `X-Domain` or `?domain=`). It is
+async on purpose: it runs in the request's context, which FastAPI copies into the
+worker thread of the sync endpoints (`tests/test_domains.py` checks this). Every
+module calls `get_domain()` at call time, never at import time; the old constants
+(`NODE_LABELS`, `SYSTEM_PROMPT`, `ONTOLOGY`, …) still resolve through module
+`__getattr__`, for the active pack.
+
+**Keeping two domains apart in one Neo4j (Community has a single database).**
+Packs use disjoint entity labels (a test enforces it), and every query that starts
+from or counts entities filters on the active pack's labels: entity-linker cache
+(one per domain), seed lookups and traversals in `graph_retriever`, the GDS
+projection (domain labels and relation types, not `*`), the Cypher shortest-path
+fallback, `/graph/explore`, `/graph/subgraph`, `/graph/node`, `/graph/stats`, and the
+live schema given to the Cypher generator. Edges only ever join nodes extracted
+together, so a traversal that starts in one domain stays in it. `Document` nodes get
+a `domain` property (`coalesce(d.domain, 'medical')` for documents ingested before
+this change). Qdrant: one collection per pack (`device_chunks`, `medical_chunks`).
+
+**What is still medical-only.** `ingestion/identifier_linker.py` (UMLS / MeSH / RxNorm;
+the pack's `features` gates it) and Stage 2 PrimeKG enrichment (`run_stage2.py`
+forces the medical pack).
+
+**Frontend.** `frontend/src/domain.js` adds the `X-Domain` header to every request and
+loads `GET /domain`; `entityTypes.js` holds the types as live ES-module bindings that
+are replaced on a switch; `App.jsx` remounts the pages on a switch.
 
 ---
 
@@ -481,3 +521,16 @@ ingestion, rewrite on, check off → on, same judges):
 | Query panel: rendered answers, completeness | `frontend/src/QueryPanel.jsx` | Raw Markdown; completeness result was returned but never shown |
 | Dashboard errors, drop zone a11y | `frontend/src/StatsDashboard.jsx`, `UploadPanel.jsx` | "0 nodes" shown when the backend was down |
 | UI redesign | `frontend/src/*`, `frontend/index.html` | Light/dark themes, new layouts; entity colour + shape in `entityTypes.js`, icons in `Icon.jsx` |
+| Improvement plan | `docs/IMPROVEMENT_PLAN.md` | Survey of every part of the project, prioritised |
+| Domain packs | `domains/` | One file per subject area instead of 12 hand-kept copies (§9b) |
+| Read schema and prompts from the active domain | ingestion, graph, vector, pipeline, `backend/main.py`, CLIs | Per-request domain; graphs kept apart by label; `/domain`, `/domains`; GDS projects only the domain's graph |
+| Frontend domain switcher | `frontend/src/domain.js`, `App.jsx`, `entityTypes.js` | Types, colours, examples from `/domain`; `X-Domain` on every call |
+| Device manuals and test set | `data/pdfs/devices/`, `evaluation/testset_devices.json`, `run_ragas.py --domain` | Something for the new domain to answer from, with cross-document facts |
+| Intent-aware retrieval in both directions | `pipeline/graph_retriever.py` | "What drugs treat X?" found 0 edges (edge points into the seed); falls back to the induced subgraph when empty |
+| Swap reversed triples; cache raw replies | `ingestion/entity_extractor.py` | Backwards triples were dropped; validation changes needed new LLM calls |
+| Per-request GDS projection | `pipeline/gds_retriever.py` | Concurrent requests dropped each other's `rag_live` projection |
+| Dedup: same type and numbers for fuzzy merges | `ingestion/deduplicator.py` | "AquaWash 7"/"AquaWash 8" (ratio 90) and "Type 1"/"Type 2 Diabetes" (93) were merged |
+| Whole-word fuzzy match for short names | `pipeline/entity_linker.py` | "ram" linked to "Quick 30 Program" |
+| Rerank graph facts as sentences | `pipeline/reranker.py` | Cross-encoder scored arrow notation; gap +0.22 → +0.43 measured |
+| Cache the source map | `graph/document_registry.py` | Rebuilt from every Document→Chunk pair on every query |
+| Upload size and header checks | `backend/main.py` | Whole upload in memory; extension trusted |
