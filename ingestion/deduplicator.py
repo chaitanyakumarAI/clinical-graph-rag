@@ -55,6 +55,11 @@ ABBREV_MAP: Dict[str, str] = {
 FUZZY_THRESHOLD = 90  # rapidfuzz ratio threshold for merging
 
 
+def _numbers(name: str) -> List[str]:
+    """Digit groups in a name: "AquaWash 7" → ["7"], "Type 2 Diabetes" → ["2"]."""
+    return re.findall(r"\d+", name)
+
+
 # ── Normalization ─────────────────────────────────────────────────────────────
 
 def normalize_name(name: str) -> str:
@@ -121,7 +126,12 @@ class Deduplicator:
             return
 
         # ── Tier 2: fuzzy match against existing canonicals ───────────────
-        existing = list(self._entity_registry.keys())
+        # Only same-type names with the same numbers: a one-digit difference
+        # is a different thing, yet scores >= 90 ("AquaWash 7" / "AquaWash 8"
+        # 90, "Type 1 Diabetes" / "Type 2 Diabetes" 93, "Stage 3 ..." / "Stage 4 ..." 97).
+        numbers  = _numbers(canonical_name)
+        existing = [name for name, reg in self._entity_registry.items()
+                    if reg["type"] == entity.type and _numbers(name) == numbers]
         if existing:
             result = rfprocess.extractOne(
                 canonical_name, existing, scorer=fuzz.ratio
