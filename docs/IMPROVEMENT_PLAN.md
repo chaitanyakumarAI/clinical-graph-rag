@@ -94,9 +94,10 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 | # | Finding | Improvement | P |
 |---|---|---|---|
 | 1.1 | Prompt, types and examples hard-coded (see §0) | Build from the domain pack | P1 |
-| 1.2 | Relations with an ontology direction error are dropped (`_is_type_consistent`) even though the validator already knows the fix | Swap subject/object when `suggested_predicate` is set and the swap is valid; count swaps in the log | P1 |
-| 1.3 | Relation endpoints skip the grounding check: `upsert_relation` MERGEs both nodes, so a relation can bring back a node the entity filter dropped as hallucinated | Apply `_is_grounded` to relation subject and object too | P1 |
-| 1.4 | Chunker splits on character count, so sentences are cut mid-word | Snap the window end back to the nearest sentence/paragraph break (same budget, no new library) | P1 |
+| 1.2 | Relations with an ontology direction error are dropped (`_is_type_consistent`) even though the validator already knows the fix | Swap subject/object when `suggested_predicate` is set; merge a swap that duplicates a triple, keeping the higher confidence | P1 ✅ |
+| 1.2b | The cache stored results *after* validation, so any validation change needed new LLM calls to take effect | Cache the raw LLM reply and validate on load. Old cache files have the same shape and still load (checked: all 12 medical chunks hit) | P1 ✅ |
+| 1.3 | Relation endpoints skip the grounding check: `upsert_relation` MERGEs both nodes, so a relation can bring back a node the entity filter dropped | **Measured, not adopted.** On the medical cache it would drop 12 of 173 relations, nearly all true facts stated through a pronoun ("It also treats heart failure") or in other words ("pregnant patients" for "pregnancy"). A document-level check (endpoint must be an entity somewhere in the same document) is the better rule | P2 |
+| 1.4 | Chunker splits on character count, so sentences are cut mid-word | Snap the window end back to the nearest sentence/paragraph break. Changes every chunk's text, so every cached extraction would miss on re-ingest; do it together with the next planned re-ingest | P2 |
 | 1.5 | `pdf_parser` keeps headers/footers and page numbers repeated on every page | Drop lines that repeat on ≥ 60 % of pages | P2 |
 | 1.6 | Abbreviation map in `deduplicator.py` is medical | Move to the pack | P1 |
 | 1.7 | Extraction runs chunks strictly one by one | Keep sequential for free tier; optional `EXTRACTION_CONCURRENCY` for paid keys (the rate limiter already exists) | P3 |
@@ -122,8 +123,8 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 
 | # | Finding | Improvement | P |
 |---|---|---|---|
-| 4.0 | **Bug:** intent-aware retrieval only follows edges *out of* the seed and filters the label of the far end. "What drugs treat type 2 diabetes?" seeds on the disease, but `TREATS` points *into* it, so nothing matches — and an empty result returns no graph context at all instead of falling back to the induced subgraph | Match the relation in either direction, filter the label of the *other* node, keep the edge's real direction, fall back to the induced subgraph when empty | P1 |
-| 4.0b | GDS projects `"*"`, so PageRank and similarity run over Chunk / Document / Evidence nodes too (text chunks rank as "influential entities"); the Cypher shortest-path fallback walks through Chunk nodes | Project only the domain's entity labels and relation types; restrict the fallback path to entity nodes (done with the domain switch) | P1 |
+| 4.0 | **Bug:** intent-aware retrieval only follows edges *out of* the seed and filters the label of the far end. "What drugs treat type 2 diabetes?" seeds on the disease, but `TREATS` points *into* it, so nothing matches — and an empty result returns no graph context at all instead of falling back to the induced subgraph | Match the relation in either direction, filter the label of the *other* node, keep the edge's real direction, fall back to the induced subgraph when empty | P1 ✅ |
+| 4.0b | GDS projects `"*"`, so PageRank and similarity run over Chunk / Document / Evidence nodes too (text chunks rank as "influential entities"); the Cypher shortest-path fallback walks through Chunk nodes | Project only the domain's entity labels and relation types; restrict the fallback path to entity nodes (done with the domain switch) | P1 ✅ |
 | 4.1 | All prompts say "medical" and use medical examples | Each pack has its own prompts | P1 |
 | 4.2 | Planner's relation allow-list is a third copy | Use the pack | P1 |
 | 4.3 | Entity linker tier 2 uses `partial_ratio`, so short names ("AF", "ACE") match any longer name containing them | Use `token_sort_ratio` for names ≤ 4 chars and keep `partial_ratio` for longer ones; add tests | P1 |

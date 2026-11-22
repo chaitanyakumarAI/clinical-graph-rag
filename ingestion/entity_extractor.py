@@ -147,17 +147,32 @@ def _is_grounded(name: str, aliases: List[str], text: str) -> bool:
     return False
 
 
-def _is_type_consistent(rel: "ExtractedRelation") -> bool:
+def _check_types(rel: "ExtractedRelation") -> Optional["ExtractedRelation"]:
     """
-    Delegate to the central ontology validator.
-    Returns True if the (subject_type, predicate, object_type) triple is valid.
+    Check the (subject_type, predicate, object_type) triple against the ontology.
+
+    Returns the relation if it is valid, the relation with subject and object
+    swapped if only its direction is wrong (e.g. "Type 2 Diabetes TREATS
+    Metformin": TREATS needs a drug as subject, so the LLM just wrote it the
+    wrong way round), or None if it cannot be made valid.
     Missing types always pass (conservative — don't block when LLM omits types).
     """
     result = _validate_triple(rel.subject_type, rel.predicate, rel.object_type)
-    if not result.is_valid and result.suggested_predicate:
-        # Direction error — log but still drop (extractor shouldn't silently swap args)
-        print(f"  [ontology] direction reversed: {rel.subject_type}→{rel.predicate}→{rel.object_type}")
-    return result.is_valid
+    if result.is_valid:
+        return rel
+    if result.suggested_predicate:
+        print(f"  [ontology] direction reversed, swapped: "
+              f"{rel.subject_type}→{rel.predicate}→{rel.object_type}")
+        return rel.model_copy(update={
+            "subject": rel.object, "subject_type": rel.object_type,
+            "object": rel.subject, "object_type": rel.subject_type,
+        })
+    return None
+
+
+def _is_type_consistent(rel: "ExtractedRelation") -> bool:
+    """True if the triple is valid as written (kept for callers of the old helper)."""
+    return _validate_triple(rel.subject_type, rel.predicate, rel.object_type).is_valid
 
 
 
@@ -193,8 +208,10 @@ def _cache_fingerprint(provider: str = "auto") -> str:
     """
     Hash of everything besides the chunk text that shapes a cached result:
     the model, the domain's prompts, allowed types and ontology, and the confidence
-    thresholds (the cache stores results *after* validation). Changing any of
-    them changes every cache key, so stale extractions are never reused.
+    thresholds. Changing any of them changes every cache key, so stale
+    extractions are never reused. (The cache now stores the raw LLM reply and
+    validates it on load, so validation changes need no new key; ontology and
+    thresholds stay in the key so caches written before that still hit.)
     """
     pack = get_domain()
     settings = {
@@ -214,7 +231,12 @@ def _cache_path(text: str, fingerprint: str) -> str:
 
 
 def _load_cached(text: str, fingerprint: str) -> Optional[dict]:
-    """Return the cached {"entities": [...], "relations": [...]} for this text, if any."""
+    """
+    Return the cached {"entities": [...], "relations": [...]} for this text, if any.
+
+    New entries hold the raw LLM reply; older ones hold already-validated
+    results. Both have the same shape and are validated again on load.
+    """
     path = _cache_path(text, fingerprint)
     if not os.path.exists(path):
         return None
@@ -225,15 +247,18 @@ def _load_cached(text: str, fingerprint: str) -> Optional[dict]:
         return None
 
 
-def _save_cached(text: str, fingerprint: str, entities: List[ExtractedEntity],
-                 relations: List[ExtractedRelation]) -> None:
+def _save_cached(text: str, fingerprint: str, raw: dict) -> None:
+    """Store the raw LLM reply, so validation can change without paying for it again."""
+    entities  = raw.get("entities")
+    relations = raw.get("relations")
     try:
         os.makedirs(CACHE_DIR, exist_ok=True)
         with open(_cache_path(text, fingerprint), "w", encoding="utf-8") as f:
             json.dump({
                 "fingerprint": fingerprint,
-                "entities":  [e.model_dump() for e in entities],
-                "relations": [r.model_dump() for r in relations],
+                "raw":         True,
+                "entities":  entities  if isinstance(entities, list)  else [],
+                "relations": relations if isinstance(relations, list) else [],
             }, f, indent=2)
     except OSError as e:
         print(f"  [cache] warning: could not save cache: {e}")
@@ -252,7 +277,7 @@ def _call_llm(text: str, provider: str = "auto") -> dict:
     )
 
 
-def _parse_and_validate(raw: dict, text: str):
+def _parse_and_validate(raw: dict, text: str, quiet: bool = False):
     """Turn raw LLM JSON into validated entities and relations."""
     entities_raw: List[ExtractedEntity] = []
     for e in raw.get("entities", []):
@@ -273,13 +298,28 @@ def _parse_and_validate(raw: dict, text: str):
         if ent.confidence >= MIN_ENTITY_CONFIDENCE          # 1. confidence threshold
         and _is_grounded(ent.name, ent.aliases, text)       # 2. must appear in the text
     ]
-    relations = [
-        rel for rel in relations_raw
-        if rel.confidence >= MIN_RELATION_CONFIDENCE        # 3. confidence threshold
-        and _is_type_consistent(rel)                        # 4. ontology-valid triple
-    ]
+    # Relation endpoints are deliberately NOT grounding-checked: measured on the
+    # medical cache, that dropped 12 of 173 relations, nearly all true facts
+    # stated through a pronoun ("It also treats heart failure") or in other
+    # words ("pregnant patients" for "pregnancy").
+    relations: List[ExtractedRelation] = []
+    seen: Dict[tuple, int] = {}
+    for rel in relations_raw:
+        if rel.confidence < MIN_RELATION_CONFIDENCE:        # 3. confidence threshold
+            continue
+        rel = _check_types(rel)                             # 4. ontology-valid (swap if reversed)
+        if rel is None:
+            continue
+        key =(rel.subject.lower(), rel.predicate, rel.object.lower())
+        if key in seen:                                     # a swap can duplicate a triple
+            i = seen[key]
+            if rel.confidence > relations[i].confidence:
+                relations[i] = rel
+            continue
+        seen[key] = len(relations)
+        relations.append(rel)
 
-    if len(entities) < len(entities_raw) or len(relations) < len(relations_raw):
+    if not quiet and (len(entities) < len(entities_raw) or len(relations) < len(relations_raw)):
         print(f"  [validate] entities {len(entities_raw)}→{len(entities)}, "
               f"relations {len(relations_raw)}→{len(relations)}")
     return entities, relations
@@ -319,8 +359,7 @@ def extract_from_chunk(
     fingerprint = _cache_fingerprint(provider) if use_cache else ""
     cached = _load_cached(text, fingerprint) if use_cache else None
     if cached is not None:
-        result.entities  = [ExtractedEntity(**e)   for e in cached.get("entities", [])]
-        result.relations = [ExtractedRelation(**r) for r in cached.get("relations", [])]
+        result.entities, result.relations = _parse_and_validate(cached, text, quiet=True)
         return result
 
     # Only a bad reply (invalid / truncated JSON) is worth retrying here.
@@ -336,9 +375,9 @@ def extract_from_chunk(
                 return result
             print(f"\n  [extractor] Bad reply for chunk {result.chunk_id} ({exc}), retrying …")
 
-    result.entities, result.relations = _parse_and_validate(raw, text)
     if use_cache:
-        _save_cached(text, fingerprint, result.entities, result.relations)
+        _save_cached(text, fingerprint, raw)
+    result.entities, result.relations = _parse_and_validate(raw, text)
     return result
 
 

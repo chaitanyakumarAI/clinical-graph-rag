@@ -1,5 +1,7 @@
 """ingestion/entity_extractor.py — validation filters and the per-chunk cache."""
 
+import json
+import pathlib
 from dataclasses import replace
 
 import pytest
@@ -100,6 +102,55 @@ def test_each_domain_has_its_own_fingerprint(cache_dir):
     with domains.use_domain("devices"):
         assert ex._cache_fingerprint() != medical   # a device run never reuses medical results
     assert ex._cache_fingerprint() == medical
+
+
+def test_reversed_relation_is_swapped_not_dropped(cache_dir, monkeypatch, fake_llm):
+    reply = {"entities": REPLY["entities"][:3], "relations": [
+        {"subject_type": "SideEffect", "subject": "Lactic Acidosis", "predicate": "CAUSES",
+         "object_type": "Drug", "object": "Metformin", "confidence": 0.9},           # backwards
+        {"subject_type": "Disease", "subject": "Type 2 Diabetes", "predicate": "TREATS",
+         "object_type": "Drug", "object": "Metformin", "confidence": 0.8},           # backwards
+        {"subject_type": "Drug", "subject": "Metformin", "predicate": "TREATS",
+         "object_type": "Disease", "object": "Type 2 Diabetes", "confidence": 0.95}, # same fact
+    ]}
+    monkeypatch.setattr(ex, "chat_json", fake_llm(reply))
+
+    result = ex.extract_from_chunk(CHUNK)
+
+    assert [(r.subject, r.predicate, r.object, r.confidence) for r in result.relations] == [
+        ("Metformin", "CAUSES", "Lactic Acidosis", 0.9),
+        ("Metformin", "TREATS", "Type 2 Diabetes", 0.95),      # duplicate merged, highest kept
+    ]
+    assert result.relations[0].subject_type == "Drug"
+
+
+def test_cache_keeps_the_raw_reply_and_validates_on_load(cache_dir, monkeypatch, fake_llm):
+    monkeypatch.setattr(ex, "chat_json", fake_llm(REPLY))
+    ex.extract_from_chunk(CHUNK)
+
+    stored = json.loads(next(cache_dir.iterdir()).read_text(encoding="utf-8"))
+    assert stored["raw"] is True
+    assert len(stored["entities"]) == len(REPLY["entities"])      # nothing filtered out yet
+
+    # A change to the validation code applies to cached replies without another LLM call
+    original = ex._is_grounded
+    monkeypatch.setattr(ex, "_is_grounded",
+                        lambda name, aliases, text: name != "Lactic Acidosis" and original(name, aliases, text))
+    monkeypatch.setattr(ex, "chat_json", fake_llm())               # would raise if called
+    result = ex.extract_from_chunk(CHUNK)
+    assert [e.name for e in result.entities] == ["Metformin", "Type 2 Diabetes"]
+
+
+def test_cache_files_from_before_raw_caching_still_load(cache_dir, monkeypatch, fake_llm):
+    monkeypatch.setattr(ex, "chat_json", fake_llm())               # no LLM allowed
+    fp = ex._cache_fingerprint()
+    old_format = {"fingerprint": fp,
+                  "entities": [{"type": "Drug", "name": "Metformin", "aliases": [], "confidence": 0.98}],
+                  "relations": []}
+    pathlib.Path(ex._cache_path(TEXT, fp)).write_text(json.dumps(old_format), encoding="utf-8")
+
+    result = ex.extract_from_chunk(CHUNK)
+    assert [e.name for e in result.entities] == ["Metformin"]
 
 
 def test_cache_path_depends_on_text_and_fingerprint():
