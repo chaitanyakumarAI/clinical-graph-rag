@@ -14,6 +14,7 @@ already been ingested (same SHA-256), it returns immediately without re-processi
 
 from __future__ import annotations
 import hashlib
+import time
 from datetime import datetime, timezone
 from typing import Dict, Optional, TYPE_CHECKING
 
@@ -88,6 +89,7 @@ def register_document(
         "entity_count":   entity_count,
         "relation_count": relation_count,
     })
+    invalidate_source_map()
     print(f"[document_registry] ✅ Registered: {filename} (sha256={sha256[:12]}…)")
     return {
         "sha256":         sha256,
@@ -185,6 +187,7 @@ def delete_document(sha256: str, client: "Neo4jClient") -> Dict:
         "MATCH (d:Document {sha256: $sha256}) DETACH DELETE d",
         {"sha256": sha256},
     )
+    invalidate_source_map()
 
     print(f"[document_registry] 🗑️  Deleted: {filename} "
           f"(sha256={sha256[:12]}…, chunks={chunks_deleted})")
@@ -253,13 +256,33 @@ def purge_legacy_documents(client: "Neo4jClient") -> Dict:
         """
     )
     purged = result[0]["purged"] if result else 0
+    invalidate_source_map()
     print(f"[document_registry] 🧹 Purged {purged} legacy Document node(s) (no sha256)")
     return {"purged": purged}
 
 
+# get_source_map scans every Document→Chunk pair, and ran on every query.
+# The map only changes when a document is added or removed: this process
+# invalidates it then, and the TTL covers writes from other processes
+# (run_stage1.py while the API is running).
+SOURCE_MAP_TTL_SECONDS = 60
+_source_map: Optional[Dict[str, str]] = None
+_source_map_at: float = 0.0
+
+
+def invalidate_source_map() -> None:
+    global _source_map
+    _source_map = None
+
+
 def get_source_map(client: "Neo4jClient") -> Dict[str, str]:
-    """Map internal chunk source IDs (tmpXXX) to actual filenames."""
+    """Map internal chunk source IDs (tmpXXX) to actual filenames (cached)."""
+    global _source_map, _source_map_at
+    if _source_map is not None and time.monotonic() - _source_map_at < SOURCE_MAP_TTL_SECONDS:
+        return _source_map
     rows = client.run_query(
         "MATCH (d:Document)-[:HAS_CHUNK]->(c:Chunk) RETURN DISTINCT c.source AS tmp_id, d.filename AS filename"
     )
-    return {r["tmp_id"]: r["filename"] for r in rows if r.get("tmp_id") and r.get("filename")}
+    _source_map = {r["tmp_id"]: r["filename"] for r in rows if r.get("tmp_id") and r.get("filename")}
+    _source_map_at = time.monotonic()
+    return _source_map
