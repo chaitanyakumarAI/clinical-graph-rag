@@ -3,27 +3,19 @@
 // (light and dark steps); colour always follows the type, never its rank.
 // Shape is a second channel, so a type never depends on colour alone.
 // Types past the eighth share a neutral "other" colour and keep their shape.
+//
+// The types themselves come from the active domain (GET /domain, see
+// domain.js), which assigns each one a colour slot and a shape. These are
+// live bindings: setEntityTypes() replaces them when the domain changes.
 
-export const ENTITY_TYPES = {
-  Drug:              { slot: 1, shape: 'ellipse' },
-  SideEffect:        { slot: 2, shape: 'triangle' },
-  Symptom:           { slot: 3, shape: 'diamond' },
-  Organ:             { slot: 4, shape: 'hexagon' },
-  PatientGroup:      { slot: 5, shape: 'barrel' },
-  Protein:           { slot: 6, shape: 'pentagon' },
-  MedicalGuideline:  { slot: 7, shape: 'tag' },
-  Disease:           { slot: 8, shape: 'round-rectangle' },
-  CellType:          { slot: 0, shape: 'octagon' },
-  Gene:              { slot: 0, shape: 'star' },
-  Pathway:           { slot: 0, shape: 'vee' },
-  Treatment:         { slot: 0, shape: 'round-triangle' },
-  Compound:          { slot: 0, shape: 'round-diamond' },
-  MolecularFunction: { slot: 0, shape: 'rhomboid' },
-  BiologicalProcess: { slot: 0, shape: 'round-hexagon' },
+export let ENTITY_TYPES = {}     // name → { slot, shape, group, description }
+export let ENTITY_LABELS = []    // names, in the domain's order
+
+export function setEntityTypes(types = []) {
+  ENTITY_TYPES = Object.fromEntries(types.map(t =>
+    [t.name, { slot: t.slot || 0, shape: t.shape || 'ellipse', group: t.group, description: t.description }]))
+  ENTITY_LABELS = types.map(t => t.name)
 }
-
-// Same list as NODE_LABELS in graph/neo4j_client.py
-export const ENTITY_LABELS = Object.keys(ENTITY_TYPES)
 
 export const typeVar = type => {
   const slot = ENTITY_TYPES[type]?.slot || 0
@@ -53,6 +45,6 @@ export function resolveColors(el = document.documentElement) {
   }
 }
 
-// "SideEffect" → "Side effect"
+// "SideEffect" → "Side effect", "ErrorCode" → "Error code"
 export const humanType = t =>
   t.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/ (\w)/g, (_, c) => ' ' + c.toLowerCase())

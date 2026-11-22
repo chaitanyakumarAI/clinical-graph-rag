@@ -1,27 +1,16 @@
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
+import { apiFetch } from './domain'
 import { Icon } from './Icon'
 
 // API base — relative so Vite proxy (dev) and FastAPI static (prod) both work
 const API = ''
-
-// Questions the sample PDFs in data/pdfs can answer (from evaluation/testset.json)
-const EXAMPLES = [
-  { kind: 'Drug interactions', icon: 'pill',
-    q: 'Which diabetes drugs interact with blood-pressure medications?' },
-  { kind: 'Shorthand question', icon: 'heart',
-    q: 'pt on insulin + metoprolol, why check sugar more often?' },
-  { kind: 'Mechanism, two hops', icon: 'flask',
-    q: 'Which drug raises warfarin levels by inhibiting the enzyme that metabolizes it?' },
-  { kind: 'Adverse effects', icon: 'kidney',
-    q: 'What can cause acute kidney injury in a patient taking lisinopril and hydrochlorothiazide?' },
-]
 
 // Planner routes (pipeline/query_planner.py)
 const ROUTE_TEXT = {
   hybrid_single: 'Graph + text, one hop',
   hybrid_multi:  'Graph + text, multi-hop',
   vector_only:   'Text search only',
-  graph_gds:     'Graph algorithms',
+  gds_augmented: 'Graph algorithms',
 }
 
 // The LLM answers in light Markdown and cites as [file.pdf, p.2] or
@@ -205,7 +194,9 @@ function Details({ result }) {
   )
 }
 
-export function QueryPanel({ onQueryResult, onShowInGraph, backendDown = false }) {
+export function QueryPanel({ domain, onQueryResult, onShowInGraph, backendDown = false }) {
+  // Example questions the domain's sample PDFs can answer (domains/<name>.py)
+  const examples = domain?.examples || []
   const [question, setQuestion]     = useState('')
   const [asked, setAsked]           = useState('')
   const [loading, setLoading]       = useState(false)
@@ -244,7 +235,7 @@ export function QueryPanel({ onQueryResult, onShowInGraph, backendDown = false }
     setResult(null)
     setCopied(false)
     try {
-      const res = await fetch(`${API}/query`, {
+      const res = await apiFetch(`${API}/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -300,7 +291,7 @@ export function QueryPanel({ onQueryResult, onShowInGraph, backendDown = false }
       {!started && (
         <div className="ask-hero">
           <span className="ask-eyebrow"><Icon name="sparkle" size={14} />Knowledge graph + semantic search</span>
-          <h1 className="ask-title">Ask a clinical question</h1>
+          <h1 className="ask-title">Ask a {domain?.subject || ''} question</h1>
           <p className="ask-sub">
             Answers combine facts from the Neo4j graph with passages from your PDFs,
             and cite the file and page they came from.
@@ -327,7 +318,7 @@ export function QueryPanel({ onQueryResult, onShowInGraph, backendDown = false }
             id="question"
             ref={inputRef}
             rows={1}
-            placeholder="e.g. Which diabetes drugs interact with blood-pressure medications?"
+            placeholder={examples[0] ? `e.g. ${examples[0].text}` : 'Ask a question about your documents'}
             value={question}
             onChange={e => setQuestion(e.target.value)}
             onKeyDown={handleKey}
@@ -366,13 +357,13 @@ export function QueryPanel({ onQueryResult, onShowInGraph, backendDown = false }
             <div className="examples">
               <div className="section-label">Try one of these</div>
               <div className="examples-grid">
-                {EXAMPLES.map(ex => (
-                  <button key={ex.q} type="button" className="example"
-                    onClick={() => askExample(ex.q)} disabled={backendDown}>
+                {examples.map(ex => (
+                  <button key={ex.text} type="button" className="example"
+                    onClick={() => askExample(ex.text)} disabled={backendDown}>
                     <span className="example-icon"><Icon name={ex.icon} size={17} /></span>
                     <span>
                       <span className="example-kind" style={{ display: 'block' }}>{ex.kind}</span>
-                      <span className="example-q">{ex.q}</span>
+                      <span className="example-q">{ex.text}</span>
                     </span>
                   </button>
                 ))}

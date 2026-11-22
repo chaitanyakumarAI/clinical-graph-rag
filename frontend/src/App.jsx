@@ -5,6 +5,7 @@ import { QueryPanel }     from './QueryPanel'
 import { GraphExplorer }  from './GraphExplorer'
 import { StatsDashboard } from './StatsDashboard'
 import { Icon, Logo }     from './Icon'
+import { activateDomain, currentDomain, loadDomainList } from './domain'
 
 const PAGES = [
   { id: 'query',  label: 'Ask',       icon: 'ask'    },
@@ -51,6 +52,53 @@ const STATUS_TEXT = {
   offline:  'Backend offline',
 }
 
+// The active domain: its UI config comes from GET /domain (domain.js).
+// Until the backend answers, config is null and pages show their own errors.
+function useDomain(backendUp) {
+  const [list, setList]     = useState([])
+  const [config, setConfig] = useState(null)
+  const [error, setError]   = useState(null)
+
+  const switchTo = useCallback(async name => {
+    try {
+      setConfig(await activateDomain(name))
+      setError(null)
+    } catch (e) {
+      setError(e.message)
+    }
+  }, [])
+
+  // (Re)load when the backend comes up, e.g. after it was offline at page load
+  useEffect(() => {
+    if (!backendUp || config) return
+    loadDomainList().then(d => setList(d.domains)).catch(() => {})
+    switchTo(currentDomain())
+  }, [backendUp, config, switchTo])
+
+  return { list, config, error, switchTo }
+}
+
+const DOMAIN_ICON = { devices: 'wrench', medical: 'heart' }
+
+function DomainSwitch({ list, active, onChange }) {
+  if (list.length < 2) return null
+  return (
+    <div className="domain-switch" role="radiogroup" aria-label="Domain">
+      {list.map(d => (
+        <button key={d.name} type="button" role="radio" aria-checked={active === d.name}
+          className={active === d.name ? 'active' : ''}
+          onClick={() => active !== d.name && onChange(d.name)}>
+          <Icon name={DOMAIN_ICON[d.name] || 'layers'} size={16} />
+          <span className="domain-text">
+            <span className="domain-title">{d.title}</span>
+            <span className="domain-subject">{d.subject}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 const readPref = () => {
   try { return localStorage.getItem('theme') } catch { return null }
 }
@@ -91,6 +139,16 @@ export default function App() {
   const [documents, setDocuments]         = useState([])
   const status = useBackendStatus()
   const [theme, toggleTheme] = useTheme()
+  const domain = useDomain(status.state === 'ok' || status.state === 'degraded')
+  const domainName = domain.config?.name
+  const { switchTo } = domain
+
+  // A new domain is a different graph and document set: start every page fresh
+  const switchDomain = useCallback(name => {
+    setHighlight([])
+    setDocuments([])
+    switchTo(name)
+  }, [switchTo])
 
   const setPage = useCallback(id => {
     setPageState(id)
@@ -125,10 +183,12 @@ export default function App() {
         <div className="brand">
           <Logo size={32} />
           <div>
-            <div className="brand-name">Clinical Graph RAG</div>
+            <div className="brand-name">{domain.config?.title || 'Graph RAG'}</div>
             <div className="brand-sub">Graph + vector answers</div>
           </div>
         </div>
+
+        <DomainSwitch list={domain.list} active={domainName} onChange={switchDomain} />
 
         <nav className="nav" aria-label="Pages">
           {PAGES.map(p => (
@@ -163,8 +223,14 @@ export default function App() {
       {/* Top bar + bottom tabs (narrow screens) */}
       <header className="topbar">
         <Logo size={28} />
-        <span className="brand-name">Clinical Graph RAG</span>
+        <span className="brand-name">{domain.config?.title || 'Graph RAG'}</span>
         <div className="topbar-right">
+          {domain.list.length > 1 && (
+            <select className="select select-sm domain-select" aria-label="Domain"
+              value={domainName || ''} onChange={e => switchDomain(e.target.value)}>
+              {domain.list.map(d => <option key={d.name} value={d.name}>{d.subject}</option>)}
+            </select>
+          )}
           <span className={`status-dot ${status.state}`} role="status"
             aria-label={STATUS_TEXT[status.state]} title={STATUS_TEXT[status.state]} />
           <button type="button" className="btn btn-ghost btn-icon" onClick={toggleTheme}
@@ -187,9 +253,16 @@ export default function App() {
 
       {/* Ask and Documents stay mounted so an answer, or an upload in
           progress, survives switching pages. */}
-      <main className="main">
+      <main className="main" key={domainName || 'loading'}>
+        {domain.error && (
+          <div className="alert error" role="alert" style={{ marginBottom: 20 }}>
+            <Icon name="alert" size={16} />
+            <div className="alert-body">Could not load the domain settings: {domain.error}</div>
+          </div>
+        )}
         <div hidden={page !== 'query'}>
           <QueryPanel
+            domain={domain.config}
             onQueryResult={handleQueryResult}
             onShowInGraph={() => setPage('graph')}
             backendDown={status.state === 'offline'}
@@ -197,6 +270,7 @@ export default function App() {
         </div>
         <div hidden={page !== 'upload'}>
           <UploadPanel
+            domain={domain.config}
             onSuccess={() => {}}
             onDocumentsChange={handleDocumentsChange}
           />

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import cytoscape from 'cytoscape'
+import { apiFetch } from './domain'
 import { Icon } from './Icon'
 import { ENTITY_TYPES, ENTITY_LABELS, typeVar, resolveColors, humanType } from './entityTypes'
 
@@ -231,7 +232,7 @@ export function GraphExplorer({ highlightEntities = [], documents = [], onClearH
     try {
       const params = new URLSearchParams({ limit: 80, min_conf: minConf })
       if (labelFilter) params.append('label', labelFilter)
-      const res  = await fetch(`${API}/graph/explore?${params}`)
+      const res  = await apiFetch(`${API}/graph/explore?${params}`)
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
       let merged = { nodes: data.nodes || [], edges: data.edges || [] }
@@ -239,7 +240,7 @@ export function GraphExplorer({ highlightEntities = [], documents = [], onClearH
       // The query's entities may not be in the first 80 nodes: add them
       const wanted = focusRef.current.highlight
       if (wanted.length) {
-        const sub = await fetch(`${API}/graph/subgraph?${new URLSearchParams({
+        const sub = await apiFetch(`${API}/graph/subgraph?${new URLSearchParams({
           entities: wanted.join(','), depth: 1 })}`)
           .then(r => (r.ok ? r.json() : { nodes: [], edges: [] }))
           .catch(() => ({ nodes: [], edges: [] }))
@@ -362,7 +363,7 @@ export function GraphExplorer({ highlightEntities = [], documents = [], onClearH
       setSelected({ name: node.data('label'), ...node.data() })
       setNodeDetail(null)
       try {
-        const res  = await fetch(`${API}/graph/node/${encodeURIComponent(node.data('label'))}`)
+        const res  = await apiFetch(`${API}/graph/node/${encodeURIComponent(node.data('label'))}`)
         setNodeDetail(res.ok ? await res.json() : null)
       } catch { setNodeDetail(null) }
     })

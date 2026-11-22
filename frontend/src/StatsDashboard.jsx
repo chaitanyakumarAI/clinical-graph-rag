@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts'
+import { apiFetch } from './domain'
 import { Icon } from './Icon'
 import { ENTITY_TYPES, typeVar, humanType } from './entityTypes'
 
@@ -73,7 +74,7 @@ export function StatsDashboard() {
   const [reload, setReload]     = useState(0)
 
   useEffect(() => {
-    const getJson = url => fetch(`${API}${url}`).then(r => {
+    const getJson = url => apiFetch(`${API}${url}`).then(r => {
       if (!r.ok) throw new Error(`${url} returned HTTP ${r.status}`)
       return r.json()
     })

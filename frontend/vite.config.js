@@ -12,6 +12,7 @@ export default defineConfig({
       '/documents':   { target: 'http://localhost:8000', changeOrigin: true },
       '/graph':       { target: 'http://localhost:8000', changeOrigin: true },
       '/health':      { target: 'http://localhost:8000', changeOrigin: true },
+      '/domain':      { target: 'http://localhost:8000', changeOrigin: true },   // also /domains
     },
   },
 })

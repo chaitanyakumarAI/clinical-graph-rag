@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
+import { apiFetch } from './domain'
 import { Icon } from './Icon'
 
 // API base — relative so Vite proxy (dev) and FastAPI static (prod) both work
@@ -27,7 +28,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
   const fetchDocs = useCallback(async () => {
     setLoading(true)
     try {
-      const res  = await fetch(`${API}/documents`)
+      const res  = await apiFetch(`${API}/documents`)
       const data = await res.json()
       const list = data.documents || []
       setDocs(list)
@@ -48,7 +49,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
     setConfirmId(null)
     setNotice(null)
     try {
-      const res  = await fetch(`${API}/documents/${sha256}`, { method: 'DELETE' })
+      const res  = await apiFetch(`${API}/documents/${sha256}`, { method: 'DELETE' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail)
       setNotice({ kind: 'good', text: <>Deleted <strong>{data.filename}</strong>: {data.neo4j?.chunks_deleted ?? '?'} graph chunks and {data.qdrant?.points_deleted ?? '?'} vectors removed.</> })
@@ -64,7 +65,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
     setPurging(true)
     setNotice(null)
     try {
-      const res  = await fetch(`${API}/documents/purge-legacy`, { method: 'POST' })
+      const res  = await apiFetch(`${API}/documents/purge-legacy`, { method: 'POST' })
       const data = await res.json()
       const n = data.purged ?? 0
       setNotice({ kind: 'good', text: `Removed ${n} legacy document node${n !== 1 ? 's' : ''}.` })
@@ -171,7 +172,9 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
 
 // ── Upload ────────────────────────────────────────────────────────────────────
 
-export function UploadPanel({ onSuccess, onDocumentsChange }) {
+export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
+  // Identifier linking (UMLS / MeSH / RxNorm) exists only for the medical pack
+  const canLinkIds = domain?.features?.includes('id_linking')
   const [dragging, setDragging]   = useState(false)
   const [file, setFile]           = useState(null)
   const [loading, setLoading]     = useState(false)
@@ -204,14 +207,14 @@ export function UploadPanel({ onSuccess, onDocumentsChange }) {
     form.append('file', file)
     const params = new URLSearchParams({
       provider: 'auto',
-      link_ids: linkIds,
+      link_ids: canLinkIds && linkIds,
       // Bigger chunks = half as many LLM calls, which matters on free-tier rate limits
       chunk_tokens: largePdf ? 1024 : 512,
     })
     if (validFrom)  params.append('valid_from',  validFrom)
     if (validUntil) params.append('valid_until', validUntil)
     try {
-      const res = await fetch(`${API}/ingest?${params}`, { method: 'POST', body: form })
+      const res = await apiFetch(`${API}/ingest?${params}`, { method: 'POST', body: form })
       const data = await res.json()
       if (!res.ok) {
         // e.g. 429 = LLM rate limit used up (progress is cached — retry later)
@@ -236,7 +239,7 @@ export function UploadPanel({ onSuccess, onDocumentsChange }) {
         <div>
           <h1 className="page-title">Documents</h1>
           <p className="page-desc">
-            Add a medical PDF. Its text is split into chunks, embedded into Qdrant, and the
+            Add a {domain?.subject === 'medical' ? 'medical PDF' : 'PDF manual or service guide'}. Its text is split into chunks, embedded into Qdrant, and the
             entities and relations an LLM finds are written to the Neo4j graph.
           </p>
         </div>
@@ -281,11 +284,13 @@ export function UploadPanel({ onSuccess, onDocumentsChange }) {
             <span className="switch-text">Large PDF mode
               <span className="switch-hint">1024-token chunks: half the LLM calls, fewer rate-limit pauses</span></span>
           </label>
-          <label className="switch">
-            <input type="checkbox" role="switch" checked={linkIds} onChange={e => setLinkIds(e.target.checked)} />
-            <span className="switch-text">Link UMLS, MeSH and RxNorm IDs
-              <span className="switch-hint">Looks each entity up in public vocabularies (slower)</span></span>
-          </label>
+          {canLinkIds && (
+            <label className="switch">
+              <input type="checkbox" role="switch" checked={linkIds} onChange={e => setLinkIds(e.target.checked)} />
+              <span className="switch-text">Link UMLS, MeSH and RxNorm IDs
+                <span className="switch-hint">Looks each entity up in public vocabularies (slower)</span></span>
+            </label>
+          )}
           <div>
             <div className="field-label" style={{ marginBottom: 6 }}>Valid between <span className="muted">(optional)</span></div>
             <div className="date-row">

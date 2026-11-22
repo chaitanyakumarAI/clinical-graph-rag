@@ -369,9 +369,9 @@ PACK = DomainPack(
     abbreviations  = ABBREVIATIONS,
     examples       = (
         Example("My washer shows E21 and won't drain: why, and how do I fix it?", "Error code to fix", "alert"),
-        Example("laptop gets really hot and shuts off, what do i do", "Casual question", "flask"),
+        Example("laptop gets really hot and shuts off, what do i do", "Casual question", "thermo"),
         Example("Which replacement part do I need for the fault behind a blinking red light on the router?",
-                "Cause, then part", "link"),
-        Example("What safety steps should I follow before replacing the drain pump?", "Safety first", "heart"),
+                "Cause, then part", "wifi"),
+        Example("What safety steps should I follow before replacing the drain pump?", "Safety first", "shield"),
     ),
 )
