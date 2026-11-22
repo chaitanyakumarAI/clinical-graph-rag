@@ -17,6 +17,7 @@ Each mode gracefully falls back:
 """
 
 from __future__ import annotations
+import uuid
 from typing import List, Dict, Optional, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,7 +25,9 @@ if TYPE_CHECKING:
     from graph.gds_client   import GDSClient
 
 GDSMode = Literal["shortest_path", "similarity", "full", "auto"]
-_PROJECTION = "rag_live"
+# Each request projects under its own name (rag_<random>): with one shared
+# name, two concurrent GDS queries dropped each other's projection.
+_PROJECTION_PREFIX = "rag_"
 
 
 def retrieve_gds_context(
@@ -71,8 +74,9 @@ def retrieve_gds_context(
         print("[gds_retriever] GDS plugin not available — returning []")
         return []
 
-    names   = [e["neo4j_name"] for e in linked_entities]
-    results = []
+    names      = [e["neo4j_name"] for e in linked_entities]
+    results    = []
+    projection = f"{_PROJECTION_PREFIX}{uuid.uuid4().hex[:12]}"
 
     try:
         # ── Shortest path (always run for multi-entity queries) ────────────
@@ -81,15 +85,15 @@ def retrieve_gds_context(
 
         # ── Node similarity ─────────────────────────────────────────────────
         if mode in ("similarity", "full"):
-            results.extend(_run_similarity(names, gds_client, linked_entities, neo4j_client))
+            results.extend(_run_similarity(names, gds_client, linked_entities, neo4j_client, projection))
 
         # ── PageRank (full mode only) ───────────────────────────────────────
         if mode == "full":
-            results.extend(_run_pagerank(gds_client, neo4j_client))
+            results.extend(_run_pagerank(gds_client, neo4j_client, projection))
 
     finally:
         try:
-            gds_client.drop_projection(_PROJECTION, silent=True)
+            gds_client.drop_projection(projection, silent=True)
         except Exception:
             pass
 
@@ -116,7 +120,7 @@ def _route_to_mode(route: str, n_entities: int) -> Optional[GDSMode]:
 
 # ── Projection ────────────────────────────────────────────────────────────────
 
-def _project(gds: "GDSClient", neo4j_client: "Neo4jClient") -> None:
+def _project(gds: "GDSClient", neo4j_client: "Neo4jClient", projection: str) -> None:
     """
     Project only the active domain's entity labels and relation types that exist.
 
@@ -127,7 +131,7 @@ def _project(gds: "GDSClient", neo4j_client: "Neo4jClient") -> None:
     schema = get_live_schema(neo4j_client)
     if not schema["node_labels"] or not schema["relation_types"]:
         raise RuntimeError("no entities of this domain in the graph yet")
-    gds.project_graph(_PROJECTION, node_labels=schema["node_labels"],
+    gds.project_graph(projection, node_labels=schema["node_labels"],
                       rel_types=schema["relation_types"])
 
 
@@ -159,14 +163,15 @@ def _run_similarity(
     gds:             "GDSClient",
     linked_entities: List[Dict],
     neo4j_client:    "Neo4jClient",
+    projection:      str,
 ) -> List[Dict]:
     """Find entities similar to each linked entity via node similarity (Jaccard)."""
     results = []
     try:
-        _project(gds, neo4j_client)
+        _project(gds, neo4j_client, projection)
         for entity in linked_entities[:2]:
             name    = entity["neo4j_name"]
-            similar = gds.node_similarity(name, _PROJECTION, top_k=4)
+            similar = gds.node_similarity(name, projection, top_k=4)
             for s in similar:
                 if s.get("similarity", 0) < 0.1:
                     continue   # skip trivial similarity
@@ -186,16 +191,16 @@ def _run_similarity(
     return results
 
 
-def _run_pagerank(gds: "GDSClient", neo4j_client: "Neo4jClient") -> List[Dict]:
+def _run_pagerank(gds: "GDSClient", neo4j_client: "Neo4jClient", projection: str) -> List[Dict]:
     """Add top-ranked entities by PageRank as supplementary context."""
     results = []
     try:
         # Reuse existing projection or create one
         try:
-            top = gds.pagerank(_PROJECTION, top_k=6)
+            top = gds.pagerank(projection, top_k=6)
         except Exception:
-            _project(gds, neo4j_client)
-            top = gds.pagerank(_PROJECTION, top_k=6)
+            _project(gds, neo4j_client, projection)
+            top = gds.pagerank(projection, top_k=6)
 
         if top:
             summary = ", ".join(
