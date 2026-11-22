@@ -9,7 +9,10 @@ Phase 4 adds:
 
 from __future__ import annotations
 import os
+import re
 from typing import List, Dict, Tuple
+
+from domains import get_domain
 
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
 _reranker = None
@@ -24,6 +27,24 @@ def _get_reranker():
         print(f"[reranker] Loading model: {RERANKER_MODEL} …")
         _reranker = CrossEncoder(RERANKER_MODEL)
     return _reranker
+
+
+_TRIPLE = re.compile(r"\s*--\[([A-Z_]+)\]-->\s*")
+
+
+def _verbalize(path_text: str) -> str:
+    """
+    "Metformin --[TREATS]--> Type 2 Diabetes [guide.pdf, p.2]" →
+    "Metformin treats Type 2 Diabetes [guide.pdf, p.2]".
+
+    The cross-encoder was trained on natural-language passages, so it scores
+    a sentence much more sensibly than arrow-and-bracket notation. Only the
+    text that is scored changes; the answer LLM still gets the original.
+    """
+    def verb(m: re.Match) -> str:
+        rel = get_domain().relation(m.group(1))
+        return f" {rel.verb if rel and rel.verb else m.group(1).lower().replace('_', ' ')} "
+    return _TRIPLE.sub(verb, path_text)
 
 
 def _score_candidates(query: str, candidates: List[str]) -> List[float]:
@@ -110,7 +131,7 @@ def fuse_and_rerank(
             unique.append(c)
 
     # Rerank all unique candidates
-    texts         = [c["text"] for c in unique]
+    texts         = [_verbalize(c["text"]) if c["type"] == "graph" else c["text"] for c in unique]
     rerank_scores = _score_candidates(query, texts)
 
     # Combine original score with rerank score (weighted)
