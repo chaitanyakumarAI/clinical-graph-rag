@@ -228,7 +228,7 @@ export default function App() {
           {domain.list.length > 1 && (
             <select className="select select-sm domain-select" aria-label="Domain"
               value={domainName || ''} onChange={e => switchDomain(e.target.value)}>
-              {domain.list.map(d => <option key={d.name} value={d.name}>{d.subject}</option>)}
+              {domain.list.map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
             </select>
           )}
           <span className={`status-dot ${status.state}`} role="status"
