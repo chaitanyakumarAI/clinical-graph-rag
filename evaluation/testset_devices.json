@@ -1,0 +1,67 @@
+[
+  {
+    "id": "D1", "category": "definition", "style": "clean",
+    "question": "What components does the AquaWash 7 washing machine have?",
+    "reference": "The AquaWash 7 has a drum, a door lock, a drain pump, a drain filter, a water inlet valve, a control board and a Wi-Fi module for remote start."
+  },
+  {
+    "id": "D2", "category": "definition", "style": "messy",
+    "question": "eco 40-60 takes forever is that normal",
+    "reference": "Yes. The Eco 40-60 program has cycle times of up to 3 hours 30 minutes, which is normal; the Quick 30 program is faster."
+  },
+  {
+    "id": "D3", "category": "definition", "style": "clean",
+    "question": "What does a factory reset on the Nimbus X2 router erase?",
+    "reference": "A factory reset erases all settings, including the Wi-Fi network name and password. It is done by holding the reset button with a paperclip for 10 seconds."
+  },
+  {
+    "id": "D4", "category": "single-hop", "style": "messy",
+    "question": "washer says E10??",
+    "reference": "E10 means the washer cannot fill with water: the tap is closed, the water pressure is too low, the inlet hose filter screen is blocked, or the water inlet valve is faulty."
+  },
+  {
+    "id": "D5", "category": "single-hop", "style": "clean",
+    "question": "What does a blinking red LED on the Nimbus X2 mean?",
+    "reference": "A blinking red LED means there is no internet connection on the WAN port, caused by a loose or faulty WAN cable, a modem that needs a restart, or an internet provider outage."
+  },
+  {
+    "id": "D6", "category": "single-hop", "style": "clean",
+    "question": "Which tools do I need to replace the AquaWash 7 drain pump?",
+    "reference": "A Phillips PH2 screwdriver and a Torx T20 screwdriver."
+  },
+  {
+    "id": "D7", "category": "single-hop", "style": "messy",
+    "question": "volta 14 3 beeps black screen",
+    "reference": "Three beeps with a black screen mean the RAM is not detected, usually because a RAM module is loose. Reseat the RAM module using a Phillips #0 screwdriver and an ESD wrist strap."
+  },
+  {
+    "id": "D8", "category": "multi-hop", "style": "clean",
+    "question": "My washer shows E21 and won't drain: why, and how do I fix it?",
+    "reference": "E21 usually indicates a clogged drain filter (a kinked drain hose or failed drain pump can also cause it). Unplug the machine and let hot water cool, then clean the drain filter; if E21 remains, check the drain hose for kinks, and if it persists replace the drain pump with part DP-21."
+  },
+  {
+    "id": "D9", "category": "multi-hop", "style": "messy",
+    "question": "laptop gets really hot and shuts off, what do i do and what do i need",
+    "reference": "Overheating is mainly caused by dust blocking the fan and vents; dried thermal paste, soft surfaces and Performance mode also add heat. Clean the fan and vents with compressed air after removing the bottom panel with a Phillips #0 screwdriver (shut down, unplug and disconnect the battery first, wear an ESD strap), use a hard flat surface and switch to Balanced mode."
+  },
+  {
+    "id": "D10", "category": "multi-hop", "style": "clean",
+    "question": "What safety steps should I follow before cleaning the washer's drain filter, and how often should it be cleaned?",
+    "reference": "Unplug the machine and turn off the water taps (risk of electric shock), and let it cool for 2 hours after a 60 or 90 degree wash because the water can be hot. Cleaning the drain filter once a month prevents E21."
+  },
+  {
+    "id": "D11", "category": "multi-hop", "style": "clean",
+    "question": "My AquaWash 7 shows E60 during Wi-Fi setup with my Nimbus X2 router. What causes it and what do I change on the router?",
+    "reference": "The washer's Wi-Fi module supports only 2.4 GHz, and the router's Smart Connect (band steering) combines the bands under one name and steers the washer to 5 GHz. Turn off Smart Connect in Settings > Wireless on the Nimbus X2, give the 2.4 GHz band its own name and repeat setup."
+  },
+  {
+    "id": "D12", "category": "multi-hop", "style": "messy",
+    "question": "volta battery wont charge, which charger fixes it and can i use the same one for my router",
+    "reference": "The Volta 14 needs a USB-C Power Delivery charger of 45 W or more; the CH-65 65 W charger is recommended (a worn battery is replaced with BT-14). The CH-65 is also compatible with the Nimbus X2 router, which needs 30 W or more."
+  },
+  {
+    "id": "D13", "category": "multi-hop", "style": "clean",
+    "question": "Why does my Nimbus X2 reboot randomly, and which setting prevents it?",
+    "reference": "Random reboots are caused by an underpowered adapter (below 30 W), blocked ventilation or outdated firmware. Use a 30 W or larger adapter, keep 10 cm of space around the router, and turn on Auto-update, which prevents reboots caused by known firmware bugs."
+  }
+]

@@ -19,6 +19,9 @@ Usage (from the project root, Neo4j + Qdrant running, sample PDFs ingested):
         --configs rewrite completeness --out evaluation/results/fork
     python evaluation/compare.py evaluation/results/fork
 
+    # Device troubleshooting domain (testset_devices.json → results/devices)
+    python evaluation/run_ragas.py --domain devices
+
 Judge models are separate from the answering model (gpt-oss-120b). Groq's free
 tier allows 200K tokens/day PER MODEL, and judging all metrics needs more than
 that, so the metrics are split across two judge models (see METRIC_JUDGES).
@@ -43,6 +46,12 @@ from llm import chat, usage_summary   # noqa: E402
 EVAL_DIR     = os.path.dirname(os.path.abspath(__file__))
 RESULTS_DIR  = os.path.join(EVAL_DIR, "results")
 TESTSET_PATH = os.path.join(EVAL_DIR, "testset.json")
+# One test set per domain. The original (medical) results live in results/.
+TESTSETS     = {"medical": TESTSET_PATH,
+                "devices": os.path.join(EVAL_DIR, "testset_devices.json")}
+DEFAULT_OUT  = {"medical": RESULTS_DIR,
+                "devices": os.path.join(RESULTS_DIR, "devices")}
+DOMAIN       = "medical"   # set from --domain; sent to the API as X-Domain
 
 # metric → judge model. qwen3.8-27b is capped at ~1,000 output tokens/min on
 # Groq's free tier, so its replies are limited by JUDGE_MAX_TOKENS below.
@@ -96,7 +105,7 @@ def run_answers(testset, configs):
     from fastapi.testclient import TestClient
     import backend.main as backend
 
-    client = TestClient(backend.app)
+    client = TestClient(backend.app, headers={"X-Domain": DOMAIN})
     for config in configs:
         options = CONFIGS[config]
         path    = os.path.join(RESULTS_DIR, f"answers_{config}.json")
@@ -227,15 +236,19 @@ if __name__ == "__main__":
     parser.add_argument("--category", nargs="+",
                         help="only questions of these categories, e.g. multi-hop")
     parser.add_argument("--ids", nargs="+", help="only these question ids, e.g. Q8 Q9")
-    parser.add_argument("--out", default=RESULTS_DIR,
-                        help="results directory (default: evaluation/results)")
+    parser.add_argument("--domain", choices=sorted(TESTSETS), default="medical",
+                        help="domain pack and its test set (default: medical, the original results)")
+    parser.add_argument("--out", default=None,
+                        help="results directory (default: evaluation/results, or results/devices)")
     args = parser.parse_args()
 
-    RESULTS_DIR = os.path.abspath(args.out)   # read by every helper above
-    testset = [item for item in _load_json(TESTSET_PATH, [])
+    DOMAIN      = args.domain
+    RESULTS_DIR = os.path.abspath(args.out or DEFAULT_OUT[DOMAIN])   # read by every helper above
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    testset = [item for item in _load_json(TESTSETS[DOMAIN], [])
                if (not args.category or item["category"] in args.category)
                and (not args.ids or item["id"] in args.ids)]
-    print(f"{len(testset)} question(s), configs={args.configs}, results → {RESULTS_DIR}")
+    print(f"[{DOMAIN}] {len(testset)} question(s), configs={args.configs}, results → {RESULTS_DIR}")
 
     ok = True
     if args.step in ("all", "answer"):
