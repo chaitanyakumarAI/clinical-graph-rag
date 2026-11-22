@@ -3,7 +3,8 @@ pipeline/entity_linker.py
 Link query-time entity names to Neo4j node IDs using a 3-tier cascade.
 
 Tier 1 — Exact / alias match    (score 1.0)  — fast dict lookup
-Tier 2 — Fuzzy match            (score ≥ 0.82) — rapidfuzz partial_ratio
+Tier 2 — Fuzzy match            (score ≥ 0.82) — rapidfuzz partial_ratio;
+                                                  whole words only for short names
 Tier 3 — Embedding similarity   (score ≥ 0.78) — sentence-transformers cosine
 
 Tier 3 activates only when tiers 1+2 both fail, so the common case (exact/fuzzy)
@@ -27,8 +28,21 @@ from domains import get_domain
 from graph.neo4j_client import Neo4jClient
 
 FUZZY_THRESHOLD    = 82    # rapidfuzz partial_ratio threshold (0-100)
+SHORT_NAME_LEN     = 4     # names this short must match whole words (see _fuzzy_score)
 EMBED_THRESHOLD    = 0.78  # cosine similarity threshold for embedding tier
 EMBED_MODEL        = os.getenv("EMBED_MODEL", "all-MiniLM-L6-v2")
+
+
+def _fuzzy_score(query: str, candidate: str, **kwargs) -> float:
+    """
+    partial_ratio scores 100 whenever the shorter string appears anywhere in
+    the longer one, which is right for "metformin hydrochloride" → "Metformin"
+    but links "ram" to "Quick 30 Program" and "led" to "Disabled". When either
+    side is a short name (abbreviation, error code), only whole words count.
+    """
+    if min(len(query), len(candidate)) <= SHORT_NAME_LEN:
+        return fuzz.token_set_ratio(query, candidate, **kwargs)
+    return fuzz.partial_ratio(query, candidate, **kwargs)
 
 
 # ── Embedding linker (tier 3) ─────────────────────────────────────────────────
@@ -180,7 +194,7 @@ def link_entities(
 
         # ── Tier 2: Fuzzy match ───────────────────────────────────────────────
         candidates = list(_node_cache.keys())
-        result = rfprocess.extractOne(lower, candidates, scorer=fuzz.partial_ratio)
+        result = rfprocess.extractOne(lower, candidates, scorer=_fuzzy_score)
         if result and result[1] >= FUZZY_THRESHOLD:
             e = _node_cache[result[0]]
             linked.append({
