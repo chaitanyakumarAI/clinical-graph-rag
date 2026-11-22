@@ -237,7 +237,10 @@ def main():
     print(f"\n🎉 Stage 1 complete in {elapsed:.1f}s")
     print("   Next: open Neo4j Browser → http://localhost:7474")
     print("   Verify: MATCH (n) WHERE n.stage='base_graph' RETURN labels(n), count(n)")
-    print("   Then run Stage 2: python run_stage2.py --primekg data/seed/primekg_edges.csv")
+    if domain == "medical":   # Stage 2 (PrimeKG enrichment) is medical-only
+        print("   Then run Stage 2: python run_stage2.py --primekg data/seed/primekg_edges.csv")
+    else:
+        print(f"   Then ask a question: pick '{domain}' in the UI, or send X-Domain: {domain}")
 
 
 if __name__ == "__main__":
