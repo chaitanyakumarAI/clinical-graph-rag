@@ -1,0 +1,23 @@
+# Public entry point for docker-compose.prod.yml.
+# SITE_ADDRESS is a domain name (HTTPS with an automatic Let's Encrypt
+# certificate) or ":80" (plain HTTP, e.g. to test on the server's IP first).
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# nginx serves the UI and forwards API paths to the backend. Answers can take
+	# a few minutes on a rate-limited LLM tier, uploads longer.
+	reverse_proxy frontend:80 {
+		transport http {
+			read_timeout 30m
+			write_timeout 30m
+		}
+	}
+}

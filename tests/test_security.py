@@ -157,3 +157,9 @@ def test_cors_origins(monkeypatch):
     assert cors_origins() == ["https://a.example", "https://b.example"]
     monkeypatch.setenv("CORS_ORIGINS", "")
     assert cors_origins() == []
+
+
+def test_admin_check_endpoint(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    assert client.post("/admin/check", headers={"X-Admin-Token": "nope"}).status_code == 401
+    assert client.post("/admin/check", headers={"X-Admin-Token": TOKEN}).json() == {"ok": True}
