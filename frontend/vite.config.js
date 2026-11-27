@@ -13,6 +13,7 @@ export default defineConfig({
       '/graph':       { target: 'http://localhost:8000', changeOrigin: true },
       '/health':      { target: 'http://localhost:8000', changeOrigin: true },
       '/domain':      { target: 'http://localhost:8000', changeOrigin: true },   // also /domains
+      '/admin':       { target: 'http://localhost:8000', changeOrigin: true },
     },
   },
 })

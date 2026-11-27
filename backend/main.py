@@ -245,6 +245,12 @@ def active_domain():
     return get_domain().ui_config()
 
 
+@app.post("/admin/check", dependencies=[Depends(require_admin)])
+def admin_check():
+    """200 when the X-Admin-Token header is right (or no token is configured), else 401."""
+    return {"ok": True}
+
+
 @app.post("/query", response_model=QueryResponse, dependencies=[Depends(limit_queries)])
 def query(req: QueryRequest):
     t0    = time.time()

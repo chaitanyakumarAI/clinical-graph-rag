@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { apiFetch } from './domain'
+import { apiFetch, checkAdminToken, getAdminToken, setAdminToken } from './domain'
 import { Icon } from './Icon'
 
 // API base — relative so Vite proxy (dev) and FastAPI static (prod) both work
@@ -16,7 +16,7 @@ const fmtDate = iso => {
 
 // ── Ingested documents ────────────────────────────────────────────────────────
 
-function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
+function IngestedDocuments({ refreshTrigger, onDocumentsChange, canEdit, onUnauthorized }) {
   const [docs, setDocs]           = useState([])
   const [loading, setLoading]     = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -50,6 +50,11 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
     setNotice(null)
     try {
       const res  = await apiFetch(`${API}/documents/${sha256}`, { method: 'DELETE' })
+      if (res.status === 401) {
+        onUnauthorized?.()
+        setNotice({ kind: 'error', text: 'The admin token was not accepted. Enter it again to delete documents.' })
+        return
+      }
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail)
       setNotice({ kind: 'good', text: <>Deleted <strong>{data.filename}</strong>: {data.neo4j?.chunks_deleted ?? '?'} graph chunks and {data.qdrant?.points_deleted ?? '?'} vectors removed.</> })
@@ -66,6 +71,11 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
     setNotice(null)
     try {
       const res  = await apiFetch(`${API}/documents/purge-legacy`, { method: 'POST' })
+      if (res.status === 401) {
+        onUnauthorized?.()
+        setNotice({ kind: 'error', text: 'The admin token was not accepted.' })
+        return
+      }
       const data = await res.json()
       const n = data.purged ?? 0
       setNotice({ kind: 'good', text: `Removed ${n} legacy document node${n !== 1 ? 's' : ''}.` })
@@ -83,12 +93,14 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
         <span className="card-title">Library</span>
         <span className="card-sub num">{docs.length} document{docs.length !== 1 ? 's' : ''}</span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={handlePurgeLegacy}
-            disabled={purging || loading}
-            title="Remove stale filename-only nodes left by older versions">
-            {purging ? <span className="spinner" style={{ width: 13, height: 13 }} /> : <Icon name="sparkle" size={14} />}
-            Clean up legacy nodes
-          </button>
+          {canEdit && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handlePurgeLegacy}
+              disabled={purging || loading}
+              title="Remove stale filename-only nodes left by older versions">
+              {purging ? <span className="spinner" style={{ width: 13, height: 13 }} /> : <Icon name="sparkle" size={14} />}
+              Clean up legacy nodes
+            </button>
+          )}
           <button type="button" className="btn btn-secondary btn-sm" onClick={fetchDocs} disabled={loading}>
             {loading ? <span className="spinner" style={{ width: 13, height: 13 }} /> : <Icon name="refresh" size={14} />}
             Refresh
@@ -109,7 +121,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
         <div className="empty">
           <div className="empty-icon"><Icon name={loadError ? 'alert' : 'file'} size={22} /></div>
           <div className="empty-title">{loadError ? 'Could not load documents' : 'No documents yet'}</div>
-          <div>{loadError ? 'Is the backend running on port 8000?' : 'Upload a PDF above to build the graph.'}</div>
+          <div>{loadError ? 'Is the backend running on port 8000?' : canEdit ? 'Upload a PDF above to build the graph.' : 'The site owner has not added any yet.'}</div>
         </div>
       ) : (
         <div className="table-wrap">
@@ -121,7 +133,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
                 <th className="num">Entities</th>
                 <th className="num">Relations</th>
                 <th>Added</th>
-                <th><span className="sr-only">Actions</span></th>
+                {canEdit && <th><span className="sr-only">Actions</span></th>}
               </tr>
             </thead>
             <tbody>
@@ -140,7 +152,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
                   <td className="num">{doc.entities ?? '—'}</td>
                   <td className="num">{doc.relations ?? '—'}</td>
                   <td style={{ whiteSpace: 'nowrap', color: 'var(--text-2)' }}>{fmtDate(doc.ingested_at)}</td>
-                  <td>
+                  {canEdit && <td>
                     {confirmId === doc.sha256 ? (
                       <span className="confirm">
                         <span className="confirm-text">Delete from graph and index?</span>
@@ -159,7 +171,7 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
                         <Icon name="trash" size={16} />
                       </button>
                     )}
-                  </td>
+                  </td>}
                 </tr>
               ))}
             </tbody>
@@ -170,9 +182,57 @@ function IngestedDocuments({ refreshTrigger, onDocumentsChange }) {
   )
 }
 
+// ── Admin token (public deployments) ──────────────────────────────────────────
+
+// Shown instead of the upload form when the server needs the admin token
+// (ADMIN_TOKEN) and this browser has none: visitors can still read everything.
+function AdminUnlock({ onUnlock }) {
+  const [value, setValue]       = useState('')
+  const [checking, setChecking] = useState(false)
+  const [error, setError]       = useState(null)
+
+  const submit = async e => {
+    e.preventDefault()
+    const token = value.trim()
+    if (!token) return
+    setChecking(true)
+    setError(null)
+    try {
+      if (await checkAdminToken(token)) onUnlock(token)
+      else setError('That token is not correct.')
+    } catch {
+      setError('Could not reach the API to check the token.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <div className="card admin-lock">
+      <span className="admin-lock-icon"><Icon name="lock" size={20} /></span>
+      <div className="admin-lock-body">
+        <div className="card-title">Only the site owner can add or delete documents</div>
+        <p className="admin-lock-text">
+          You can ask questions and browse the graph and the library below.
+          If you run this site, enter the admin token to upload PDFs.
+        </p>
+        <form className="admin-lock-form" onSubmit={submit}>
+          <input className="input" type="password" autoComplete="current-password"
+            aria-label="Admin token" placeholder="Admin token"
+            value={value} onChange={e => setValue(e.target.value)} />
+          <button type="submit" className="btn btn-secondary" disabled={!value.trim() || checking}>
+            {checking ? <span className="spinner" style={{ width: 14, height: 14 }} /> : 'Unlock'}
+          </button>
+        </form>
+        {error && <div className="admin-lock-error" role="alert">{error}</div>}
+      </div>
+    </div>
+  )
+}
+
 // ── Upload ────────────────────────────────────────────────────────────────────
 
-export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
+export function UploadPanel({ domain, adminRequired, onSuccess, onDocumentsChange }) {
   // Identifier linking (UMLS / MeSH / RxNorm) exists only for the medical pack
   const canLinkIds = domain?.features?.includes('id_linking')
   const [dragging, setDragging]   = useState(false)
@@ -186,6 +246,11 @@ export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
   const [validUntil, setValidUntil] = useState('')
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   const inputRef = useRef()
+  const [token, setToken] = useState(getAdminToken)
+  const canEdit = !adminRequired || !!token
+
+  const unlock = t => { setAdminToken(t); setToken(t) }
+  const lock   = () => { setAdminToken(null); setToken(null); setFile(null); setResult(null) }
 
   const pick = f => { setFile(f); setError(null); setResult(null) }
 
@@ -215,6 +280,11 @@ export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
     if (validUntil) params.append('valid_until', validUntil)
     try {
       const res = await apiFetch(`${API}/ingest?${params}`, { method: 'POST', body: form })
+      if (res.status === 401) {
+        lock()
+        setError('The admin token was not accepted. Enter it again to upload.')
+        return
+      }
       const data = await res.json()
       if (!res.ok) {
         // e.g. 429 = LLM rate limit used up (progress is cached — retry later)
@@ -243,8 +313,21 @@ export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
             entities and relations an LLM finds are written to the Neo4j graph.
           </p>
         </div>
+        {adminRequired && token && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={lock}
+            title="Forget the admin token on this device">
+            <Icon name="lock" size={14} />Lock
+          </button>
+        )}
       </div>
 
+      {error && !canEdit && (
+        <div className="alert error" role="alert" style={{ marginBottom: 16 }}>
+          <Icon name="alert" size={16} /><div className="alert-body">{error}</div>
+        </div>
+      )}
+
+      {!canEdit ? <AdminUnlock onUnlock={t => { unlock(t); setError(null) }} /> : (
       <div className="card upload-grid">
         <div>
           <div
@@ -335,8 +418,10 @@ export function UploadPanel({ domain, onSuccess, onDocumentsChange }) {
           )}
         </div>
       </div>
+      )}
 
-      <IngestedDocuments refreshTrigger={refreshTrigger} onDocumentsChange={onDocumentsChange} />
+      <IngestedDocuments refreshTrigger={refreshTrigger} onDocumentsChange={onDocumentsChange}
+        canEdit={canEdit} onUnauthorized={lock} />
     </div>
   )
 }

@@ -820,6 +820,20 @@ button { cursor: pointer; }
 .date-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .date-row .input { width: 100%; min-width: 0; padding: 0 8px; }
 
+/* Shown instead of the upload form when the server needs the admin token */
+.admin-lock { display: flex; gap: 16px; align-items: flex-start; padding: 22px; }
+.admin-lock-icon {
+  flex: none; width: 44px; height: 44px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border);
+}
+.admin-lock-body { min-width: 0; flex: 1; }
+.admin-lock-text { margin-top: 4px; color: var(--text-2); font-size: 14px; max-width: 62ch; }
+.admin-lock-form { display: flex; gap: 8px; margin-top: 14px; max-width: 420px; }
+.admin-lock-form .input { flex: 1; min-width: 0; }
+.admin-lock-error { margin-top: 8px; color: var(--critical); font-size: 13px; }
+.page-header .btn { margin-left: auto; }
+
 .progress { height: 4px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
 .progress > span {
   display: block; height: 100%; width: 40%;

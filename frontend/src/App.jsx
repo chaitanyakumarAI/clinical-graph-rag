@@ -56,6 +56,7 @@ const STATUS_TEXT = {
 // Until the backend answers, config is null and pages show their own errors.
 function useDomain(backendUp) {
   const [list, setList]     = useState([])
+  const [adminRequired, setAdminRequired] = useState(false)
   const [config, setConfig] = useState(null)
   const [error, setError]   = useState(null)
 
@@ -71,11 +72,14 @@ function useDomain(backendUp) {
   // (Re)load when the backend comes up, e.g. after it was offline at page load
   useEffect(() => {
     if (!backendUp || config) return
-    loadDomainList().then(d => setList(d.domains)).catch(() => {})
+    loadDomainList().then(d => {
+      setList(d.domains)
+      setAdminRequired(!!d.admin_token_required)
+    }).catch(() => {})
     switchTo(currentDomain())
   }, [backendUp, config, switchTo])
 
-  return { list, config, error, switchTo }
+  return { list, config, error, switchTo, adminRequired }
 }
 
 const DOMAIN_ICON = { devices: 'wrench', medical: 'heart' }
@@ -271,6 +275,7 @@ export default function App() {
         <div hidden={page !== 'upload'}>
           <UploadPanel
             domain={domain.config}
+            adminRequired={domain.adminRequired}
             onSuccess={() => {}}
             onDocumentsChange={handleDocumentsChange}
           />

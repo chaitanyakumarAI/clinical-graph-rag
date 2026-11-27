@@ -17,11 +17,37 @@ let current = readSaved()   // null → the server's default
 
 export const currentDomain = () => current
 
-// fetch() with the X-Domain header; use for every API call
+// Admin token for uploads and deletes, when the server asks for one
+// (ADMIN_TOKEN on the backend). Kept on this device until "Lock" is pressed.
+const TOKEN_KEY = 'adminToken'
+let adminToken = (() => { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } })()
+
+export const getAdminToken = () => adminToken
+
+export function setAdminToken(token) {
+  adminToken = token || null
+  try {
+    if (adminToken) localStorage.setItem(TOKEN_KEY, adminToken)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch { /* private mode: kept for this page only */ }
+}
+
+// fetch() with the X-Domain header (and the admin token on requests that
+// change something); use for every API call
 export function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {})
   if (current) headers.set('X-Domain', current)
+  const method = (options.method || 'GET').toUpperCase()
+  if (adminToken && method !== 'GET') headers.set('X-Admin-Token', adminToken)
   return fetch(url, { ...options, headers })
+}
+
+// POST /admin/check with `token`: true if the server accepts it
+export async function checkAdminToken(token) {
+  const res = await fetch('/admin/check', { method: 'POST', headers: { 'X-Admin-Token': token } })
+  if (res.status === 401) return false
+  if (!res.ok) throw new Error(`/admin/check returned HTTP ${res.status}`)
+  return true
 }
 
 // GET /domains → { default, domains: [{name, title, subject}] }
