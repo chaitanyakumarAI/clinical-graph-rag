@@ -304,7 +304,7 @@ ingestion, rewrite on, check off → on, same judges):
 
 * *(Fixed in this fork)* No tests: `test_connection.py` and `test_get_source_map.py`
   are scripts that need a live Neo4j (`pytest` collected 0 tests), and no CI. Now
-  `tests/` has 166 tests and `.github/workflows/ci.yml` runs them.
+  `tests/` has 180 tests and `.github/workflows/ci.yml` runs them.
 * *(Fixed in this fork)* `run_stage1.py --pdf-dir` put all PDFs under one Document,
   so citations named the wrong file (see §2).
 * `requirements.txt` uses only `>=` lower bounds, so a fresh install on 2026-11-18
@@ -534,3 +534,5 @@ are replaced on a switch; `App.jsx` remounts the pages on a switch.
 | Rerank graph facts as sentences | `pipeline/reranker.py` | Cross-encoder scored arrow notation; gap +0.22 → +0.43 measured |
 | Cache the source map | `graph/document_registry.py` | Rebuilt from every Document→Chunk pair on every query |
 | Upload size and header checks | `backend/main.py` | Whole upload in memory; extension trusted |
+| Admin token, question limits, CORS setting | `backend/security.py`, `UploadPanel.jsx` | Anyone could delete documents or spend the LLM quota; any site could call the API |
+| Public server setup | `docker-compose.prod.yml`, `deploy/Caddyfile`, `docs/DEPLOY.md` | Only Caddy (80/443) published; HTTPS; databases internal |

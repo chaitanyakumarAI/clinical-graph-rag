@@ -155,6 +155,12 @@ Open **http://localhost:5173**, upload a PDF in **Upload PDF**, then ask a quest
 Sample documents with known answers are in [`data/pdfs/`](data/pdfs/), with test questions
 in [`data/pdfs/TEST_QUESTIONS.md`](data/pdfs/TEST_QUESTIONS.md).
 
+### Option C: a public server
+
+`docker-compose.prod.yml` runs the same stack behind Caddy with automatic HTTPS, with
+only ports 80 and 443 open, an admin token for uploads and deletes, and question limits
+per visitor. Step-by-step guide: [docs/DEPLOY.md](docs/DEPLOY.md).
+
 ---
 
 ## Configuration
@@ -178,6 +184,11 @@ All settings live in `.env`. Only the database URLs and one LLM key are required
 | `DOMAIN` | `devices` | Default domain when a request names none (`devices` or `medical`) |
 | `QDRANT_COLLECTION_<DOMAIN>` | from the pack | Override one domain's collection, e.g. `QDRANT_COLLECTION_MEDICAL` |
 | `MAX_UPLOAD_MB` | `50` | Largest PDF `POST /ingest` accepts |
+| `ADMIN_TOKEN` | unset (open) | When set, uploading and deleting documents need the `X-Admin-Token` header; the UI asks for it |
+| `QUERY_LIMIT_PER_MINUTE` / `_PER_DAY` / `_GLOBAL_PER_DAY` | `0` (off) | Questions per visitor (and for everyone together); `429` with `Retry-After` when reached |
+| `TRUST_PROXY_HEADERS` | `false` | Tell visitors apart by nginx's `X-Real-IP`; only behind the bundled proxy |
+| `CORS_ORIGINS` | `localhost:5173,8080` | Other websites allowed to call the API from a browser |
+| `SITE_ADDRESS` | `:80` | Public domain for `docker-compose.prod.yml` (HTTPS via Caddy) |
 | `UMLS_API_KEY` | — | Optional UMLS identifier linking |
 
 Long PDFs on free-tier APIs: see **Rate limits** in [STARTUP.md](STARTUP.md).
@@ -212,14 +223,16 @@ python run_stage2.py --nodes data/seed/primekg_nodes.csv --edges data/seed/prime
 | `GET` | `/domains` | Available domains and the default |
 | `GET` | `/domain` | The active domain's entity types, colours, shapes and example questions |
 | `POST` | `/query` | Ask a question; returns the answer, route, rewritten query, graph paths, provenance and contexts |
-| `POST` | `/ingest` | Upload a PDF (`chunk_tokens`, `provider`, `link_ids` query parameters) |
+| `POST` | `/ingest` | Upload a PDF (`chunk_tokens`, `provider`, `link_ids` query parameters) · admin token |
 | `GET` | `/documents` | List ingested documents |
-| `DELETE` | `/documents/{sha256}` | Remove a document from Neo4j and Qdrant |
+| `DELETE` | `/documents/{sha256}` | Remove a document from Neo4j and Qdrant · admin token |
+| `POST` | `/admin/check` | `200` if the `X-Admin-Token` header is accepted, else `401` |
 | `GET` | `/graph/explore` · `/graph/subgraph` · `/graph/node/{name}` · `/graph/stats` | Graph exploration |
 | `GET` | `/health` | Health check |
 
 Every endpoint works in the domain named by the `X-Domain` header (or `?domain=`), else
-the `DOMAIN` default.
+the `DOMAIN` default. "Admin token" endpoints need `X-Admin-Token: <ADMIN_TOKEN>` when
+`ADMIN_TOKEN` is set on the server (otherwise they are open, as for local use).
 
 ```bash
 curl -X POST localhost:8000/query -H 'Content-Type: application/json' \
@@ -290,7 +303,7 @@ focused commits. Design details and trade-offs are in
 
 | Change | Before | After |
 |---|---|---|
-| **Tests + CI** | `pytest` collected 0 tests; no CI | 166 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
+| **Tests + CI** | `pytest` collected 0 tests; no CI | 180 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
 | **Provenance across documents** (bug) | Ingesting a second PDF **overwrote** `sources` / `chunk_ids` / `pages` on shared nodes and edges; confidence drifted towards the latest PDF | Lists are unioned (plain Cypher, no APOC); confidence is the max; deleting a document removes only its provenance and Evidence |
 | **One Document per PDF in the CLI** (bug) | `run_stage1.py --pdf-dir` put all chunks under one Document named after the first PDF, so facts from the other PDFs were **cited as the wrong file** | Each PDF gets its own Document (sha256 + filename) like `POST /ingest`; already-ingested PDFs are skipped |
 | **Sub-query cleaning** (bug) | One non-string sub-query from the LLM failed validation and discarded the whole rewrite | Bad items are dropped, the rest are kept |
@@ -309,6 +322,7 @@ focused commits. Design details and trade-offs are in
 | **Deduplicator** (bug) | Fuzzy-merged names one digit apart: "AquaWash 7" into "AquaWash 8", "Type 1" into "Type 2 Diabetes" | Fuzzy merges only between names of the same type with identical numbers |
 | **Entity linker** | Short names matched inside longer ones: "ram" → "Quick 30 Program", "led" → "Disabled" | Names of 4 characters or less must match whole words |
 | **Uploads, source map** | Whole upload read into memory, extension trusted; filename map rebuilt on every query | `MAX_UPLOAD_MB` limit (413) and `%PDF` header check; map cached and invalidated on ingest/delete |
+| **Ready for a public server** | Anyone who could reach the API could delete every document or upload PDFs on your LLM quota; CORS allowed any site; the Docker setup published Neo4j and Qdrant (no password) to the network | `ADMIN_TOKEN` for uploads and deletes (the Documents page asks for it), question limits per visitor, `CORS_ORIGINS`; `docker-compose.prod.yml` with Caddy HTTPS and only ports 80/443 open; [deploy guide](docs/DEPLOY.md). CI validates the compose, nginx and Caddy configs |
 | **UI redesign** | GitHub-style dark page, emoji icons, everything in one card; graph nodes all the same shape, so 15 types were told apart by colour alone | Light and dark themes (follows the OS, with a toggle); search-first Ask page with the answer beside its sources; full-height graph with one colour-blind-checked colour **and** a shape per entity type, relation names on hover, a details drawer; Documents and Overview pages with tables and sorted bar charts |
 
 ### Measured effect of the completeness check
@@ -371,6 +385,8 @@ docs/IMPROVEMENT_PLAN.md   Survey of every part of the project and the prioritis
 docs/ADDING_A_DOMAIN.md    How to add a new subject area
 run_stage1.py, run_stage2.py   CLI ingestion and enrichment
 Dockerfile, docker-compose.yml, frontend/Dockerfile   Container setup
+docker-compose.prod.yml, deploy/Caddyfile   Public server setup (docs/DEPLOY.md)
+backend/security.py        Admin token, question limits per visitor, CORS origins
 STARTUP.md                 Detailed setup, rate-limit tuning and troubleshooting
 ```
 

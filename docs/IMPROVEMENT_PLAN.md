@@ -151,7 +151,7 @@ fingerprint changes when the domain changes (it already hashes prompts + types).
 | 6.1 | `query()` is ~250 lines in one function | Split into `_retrieve`, `_graph_context`, `_answer`, `_provenance` helpers (no behaviour change, covered by existing API tests) | P2 |
 | 6.2 | No `/domain` endpoint | Add (see §0) | P1 ✅ |
 | 6.3 | `/ingest` has no upload size or type check | Reject non-PDF and files over `MAX_UPLOAD_MB` with 413/415 | P1 ✅ |
-| 6.4 | `allow_origins=["*"]` and unauthenticated delete/purge | `CORS_ORIGINS` env (default localhost:5173); optional `ADMIN_TOKEN` header for destructive endpoints | P2 |
+| 6.4 ✅ | `allow_origins=["*"]` and unauthenticated delete/purge | `CORS_ORIGINS` env (default localhost:5173/8080); `ADMIN_TOKEN` (`X-Admin-Token`) on ingest, delete and purge; per-visitor question limits; `docker-compose.prod.yml` + Caddy, `docs/DEPLOY.md` | P2 → done (needed to deploy) |
 | 6.5 | Misplaced comment about `/ingest` threads above `_merge_round_robin` | Move it | P3 |
 
 ## 7. Frontend (`frontend/src/`)
