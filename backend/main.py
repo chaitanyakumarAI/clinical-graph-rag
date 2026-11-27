@@ -25,6 +25,10 @@ Endpoints:
   GET  /graph/node/{name} → Full provenance for a single node
   GET  /graph/stats    → Node + edge counts
   GET  /health         → Health check
+
+Public deployments: set ADMIN_TOKEN so that /ingest and the document-deleting
+endpoints need the X-Admin-Token header, and the QUERY_LIMIT_* settings to cap
+questions per visitor (backend/security.py, docs/DEPLOY.md).
 """
 
 from __future__ import annotations
@@ -57,6 +61,8 @@ from pipeline.reranker          import fuse_and_rerank
 from pipeline.generator         import generate_answer
 from pipeline.completeness      import MAX_REPAIR_PARTS, check_coverage, should_check
 from vector.qdrant_client       import VectorStoreUnavailable
+from backend.security           import (ADMIN_HEADER, admin_token_required, cors_origins,
+                                        limit_queries, require_admin)
 
 async def select_domain(request: Request) -> str:
     """
@@ -84,11 +90,13 @@ app = FastAPI(
     dependencies=[Depends(select_domain)],
 )
 
+# The bundled setups serve the UI and the API from one origin, so CORS only
+# matters for a frontend hosted elsewhere: list it in CORS_ORIGINS.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=cors_origins(),
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Domain", ADMIN_HEADER],
 )
 
 # Serve built frontend (Phase 7) — skipped gracefully if not built yet
@@ -224,6 +232,8 @@ def list_domains():
     """Every available domain, and the one used when a request names none."""
     return {
         "default": resolve_name(None),
+        # The UI asks for the token before offering uploads and deletes
+        "admin_token_required": admin_token_required(),
         "domains": [{"name": p.name, "title": p.title, "subject": p.subject}
                     for p in DOMAINS.values()],
     }
@@ -235,7 +245,7 @@ def active_domain():
     return get_domain().ui_config()
 
 
-@app.post("/query", response_model=QueryResponse)
+@app.post("/query", response_model=QueryResponse, dependencies=[Depends(limit_queries)])
 def query(req: QueryRequest):
     t0    = time.time()
     neo4j = get_neo4j()
@@ -554,7 +564,7 @@ def _merge_round_robin(result_lists: List[List[Dict]]) -> List[Dict]:
     return merged
 
 
-@app.post("/ingest")
+@app.post("/ingest", dependencies=[Depends(require_admin)])
 def ingest(
     file:         UploadFile = File(...),
     provider:     str        = Query("auto", description="LLM provider: auto, gemini, groq, openai, ollama"),
@@ -693,7 +703,7 @@ def list_documents():
     return {"documents": _list(get_neo4j())}
 
 
-@app.post("/documents/purge-legacy")
+@app.post("/documents/purge-legacy", dependencies=[Depends(require_admin)])
 def purge_legacy_documents():
     """
     One-shot cleanup: detach-delete all Document nodes that have no sha256.
@@ -705,7 +715,7 @@ def purge_legacy_documents():
     return {"status": "ok", **result}
 
 
-@app.delete("/documents/{sha256}")
+@app.delete("/documents/{sha256}", dependencies=[Depends(require_admin)])
 def delete_document(sha256: str):
     """
     Delete a document's Neo4j graph data (Document node + exclusive Chunks)
