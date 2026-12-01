@@ -14,18 +14,40 @@ from typing import List, Dict, Tuple
 
 from domains import get_domain
 
-RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
+# "none" turns reranking off (candidates keep their retrieval scores). With
+# MODEL_BACKEND=fastembed, Xenova/ms-marco-MiniLM-L-6-v2 (≈90 MB) suits a
+# small server; the default bge-reranker-v2-m3 needs ≈2.3 GB.
+RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3").strip()
+RERANKER_OFF   = RERANKER_MODEL.lower() in ("", "none", "off")
 _reranker = None
 
 
 def _get_reranker():
-    # Loaded through sentence-transformers' CrossEncoder: FlagEmbedding's
-    # FlagReranker breaks with transformers 5 ("no attribute prepare_for_model").
+    """A function (query, texts) → relevance scores in 0–1, loaded once."""
     global _reranker
     if _reranker is None:
-        from sentence_transformers import CrossEncoder
-        print(f"[reranker] Loading model: {RERANKER_MODEL} …")
-        _reranker = CrossEncoder(RERANKER_MODEL)
+        from ingestion.embedder import FASTEMBED, FASTEMBED_BATCH, MODEL_BACKEND, model_threads
+        print(f"[reranker] Loading model: {RERANKER_MODEL} ({MODEL_BACKEND}) …")
+        if MODEL_BACKEND == FASTEMBED:
+            import numpy as np
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+            model = TextCrossEncoder(RERANKER_MODEL, threads=model_threads(),
+                                     enable_cpu_mem_arena=False)
+
+            def score(query: str, texts: List[str]) -> List[float]:
+                logits = np.array(list(model.rerank(query, texts, batch_size=FASTEMBED_BATCH)))
+                return (1 / (1 + np.exp(-logits))).tolist()     # sigmoid, like below
+        else:
+            # sentence-transformers' CrossEncoder: FlagEmbedding's FlagReranker
+            # breaks with transformers 5 ("no attribute prepare_for_model").
+            import torch
+            from sentence_transformers import CrossEncoder
+            model = CrossEncoder(RERANKER_MODEL)
+
+            def score(query: str, texts: List[str]) -> List[float]:
+                return model.predict([(query, t) for t in texts], activation_fn=torch.nn.Sigmoid(),
+                                     show_progress_bar=False).tolist()
+        _reranker = score
     return _reranker
 
 
@@ -49,13 +71,10 @@ def _verbalize(path_text: str) -> str:
 
 def _score_candidates(query: str, candidates: List[str]) -> List[float]:
     """Score each candidate text against the query (0–1) using the cross-encoder."""
+    if RERANKER_OFF:
+        return [0.5] * len(candidates)
     try:
-        import torch
-        reranker = _get_reranker()
-        pairs    = [(query, c) for c in candidates]
-        scores   = reranker.predict(pairs, activation_fn=torch.nn.Sigmoid(),
-                                    show_progress_bar=False)
-        return [float(score) for score in scores]
+        return [float(s) for s in _get_reranker()(query, candidates)]
     except Exception as e:
         print(f"[reranker] ⚠️  Reranker unavailable ({e}), using original scores")
         return [0.5] * len(candidates)

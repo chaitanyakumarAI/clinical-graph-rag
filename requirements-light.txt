@@ -1,0 +1,28 @@
+# Runtime dependencies for a small server (Dockerfile.render, 512 MB RAM).
+#
+# Same app as requirements.txt, but the models run on ONNX Runtime through
+# fastembed (MODEL_BACKEND=fastembed) instead of PyTorch, and the evaluation
+# tools are left out: ~300 MB installed instead of ~2.5 GB.
+#     pip install -r requirements-light.txt
+
+# ── Core ─────────────────────────────────────────────────────────────────────
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+python-multipart>=0.0.9
+
+# ── LLM providers (OpenAI-compatible API) ────────────────────────────────────
+openai>=1.30.0
+
+# ── Graph and vector store ───────────────────────────────────────────────────
+neo4j>=5.0.0
+qdrant-client>=1.9.0
+
+# ── Embeddings / reranker on ONNX Runtime (no PyTorch) ───────────────────────
+fastembed>=0.9,<1
+
+# ── PDF ingestion, deduplication, identifier linking ─────────────────────────
+PyMuPDF>=1.23.0
+rapidfuzz>=3.6.0
+requests>=2.31.0

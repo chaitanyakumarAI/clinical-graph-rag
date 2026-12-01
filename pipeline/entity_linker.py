@@ -29,8 +29,12 @@ from graph.neo4j_client import Neo4jClient
 
 FUZZY_THRESHOLD    = 82    # rapidfuzz partial_ratio threshold (0-100)
 SHORT_NAME_LEN     = 4     # names this short must match whole words (see _fuzzy_score)
-EMBED_THRESHOLD    = 0.78  # cosine similarity threshold for embedding tier
-EMBED_MODEL        = os.getenv("EMBED_MODEL", "all-MiniLM-L6-v2")
+# Model for tier 3: LINKER_MODEL, else EMBED_MODEL (one model for chunks and
+# names, which saves memory), else all-MiniLM-L6-v2. The threshold depends on
+# the model: bge models score unrelated names higher than MiniLM does, so
+# bge-small-en-v1.5 needs about 0.80 for the precision MiniLM has at 0.78.
+EMBED_MODEL        = os.getenv("LINKER_MODEL") or os.getenv("EMBED_MODEL") or "all-MiniLM-L6-v2"
+EMBED_THRESHOLD    = float(os.getenv("LINKER_THRESHOLD", "0.78"))
 
 
 def _fuzzy_score(query: str, candidate: str, **kwargs) -> float:
@@ -49,8 +53,8 @@ def _fuzzy_score(query: str, candidate: str, **kwargs) -> float:
 
 class _EmbeddingLinker:
     """
-    Cosine-similarity entity linker backed by sentence-transformers.
-    Node name embeddings are computed once per session and cached.
+    Cosine-similarity entity linker (sentence-transformers or fastembed,
+    see MODEL_BACKEND). Node name embeddings are computed once and cached.
     """
 
     def __init__(self, model_name: str = EMBED_MODEL):
@@ -61,16 +65,14 @@ class _EmbeddingLinker:
 
     def _load_model(self):
         if self._model is None:
-            if self._model_name in _models:      # shared by every domain's index
-                self._model = _models[self._model_name]
-                return
+            # Shared by every domain's index and with the chunk embedder
+            from ingestion.embedder import load_text_encoder
             try:
-                from sentence_transformers import SentenceTransformer
-                self._model = _models[self._model_name] = SentenceTransformer(self._model_name)
-                print(f"[entity_linker] Embedding model '{self._model_name}' loaded")
+                self._model = load_text_encoder(self._model_name)
             except ImportError as e:
                 raise ImportError(
-                    "sentence-transformers not found: pip install sentence-transformers"
+                    f"Embedding model library not installed ({e}); "
+                    "pip install sentence-transformers, or fastembed with MODEL_BACKEND=fastembed"
                 ) from e
 
     def build_index(self, names: List[str]):
@@ -100,9 +102,6 @@ class _EmbeddingLinker:
 
 
 # ── Module-level caches (one per domain) ──────────────────────────────────────
-
-_models: Dict[str, object] = {}   # model name → loaded SentenceTransformer
-
 
 class _DomainIndex:
     def __init__(self):
