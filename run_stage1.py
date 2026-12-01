@@ -7,6 +7,7 @@ Usage:
     python run_stage1.py --pdf data/pdfs/doc.pdf --provider groq --no-qdrant
     python run_stage1.py --pdf data/pdfs/long.pdf --chunk-tokens 1024   # fewer LLM calls
     python run_stage1.py --pdf-dir data/pdfs/medical/ --domain medical
+    python run_stage1.py --pdf-dir data/pdfs/devices --env-file .env.render   # cloud databases
 
 Pipeline:
     PDF → parse → chunk → LLM extract → deduplicate → [embed → Qdrant] → Neo4j
@@ -25,6 +26,31 @@ from pathlib import Path
 
 # Make imports work from project root
 sys.path.insert(0, os.path.dirname(__file__))
+
+
+def _load_env_file():
+    """
+    --env-file PATH: take settings from PATH instead of .env (e.g. the cloud
+    databases of a Render deployment). Read here, before the imports below,
+    because those modules read their settings when they are imported.
+    """
+    argv = sys.argv[1:]
+    for i, arg in enumerate(argv):
+        if arg.startswith("--env-file="):
+            path = arg.split("=", 1)[1]
+        elif arg == "--env-file" and i + 1 < len(argv):
+            path = argv[i + 1]
+        else:
+            continue
+        if not os.path.isfile(path):
+            sys.exit(f"❌ --env-file: {path} not found")
+        from dotenv import load_dotenv
+        load_dotenv(path, override=True)
+        print(f"Settings from {path}")
+        return
+
+
+_load_env_file()
 
 import openai
 
@@ -70,6 +96,10 @@ def parse_args():
     parser.add_argument(
         "--no-qdrant", action="store_true",
         help="Skip Qdrant embedding storage (run Stage 1 without Qdrant)"
+    )
+    parser.add_argument(
+        "--env-file", type=str, default=None,
+        help="Read settings from this file instead of .env (e.g. .env.render for cloud databases)"
     )
     parser.add_argument(
         "--dry-run", action="store_true",

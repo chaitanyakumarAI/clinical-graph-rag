@@ -20,6 +20,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+# Qdrant Cloud needs an API key; a local Qdrant has none
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
 
 
 def active_collection() -> str:
@@ -55,7 +57,7 @@ class QdrantStore:
         from qdrant_client import QdrantClient
 
         self.collection = collection or active_collection()
-        self.client = QdrantClient(url=QDRANT_URL)
+        self.client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=30)
         with _raise_if_unreachable():
             self._ensure_collection()
 
@@ -78,6 +80,23 @@ class QdrantStore:
             )
 
             print(f"[qdrant] Created collection '{self.collection}' (dim={dim})")
+        else:
+            self._check_dimension()
+
+    def _check_dimension(self):
+        """
+        A collection keeps the vector size it was created with. Searching it
+        with another EMBED_MODEL fails deep inside Qdrant, so say what is wrong.
+        """
+        from ingestion.embedder import MODEL_NAME, get_embedding_dim
+        vectors = self.client.get_collection(self.collection).config.params.vectors
+        size = getattr(vectors, "size", None)
+        if size is not None and size != get_embedding_dim():
+            raise RuntimeError(
+                f"Qdrant collection '{self.collection}' holds {size}-dim vectors but "
+                f"EMBED_MODEL={MODEL_NAME} makes {get_embedding_dim()}-dim ones. Use the "
+                f"model it was built with, or another collection "
+                f"(QDRANT_COLLECTION_<DOMAIN>) and ingest again.")
 
     def upsert_chunks(self, chunks: List[Dict], batch_size: int = 100):
         """

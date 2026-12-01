@@ -80,8 +80,12 @@ def _max_conf(existing: str, new: str) -> str:
 
 class Neo4jClient:
     def __init__(self):
+        # Neo4j Aura (neo4j+s://) closes connections that sit idle; checking a
+        # pooled connection that has been idle for a minute avoids a failed
+        # first query after a quiet spell.
         self.driver = GraphDatabase.driver(
-            NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD)
+            NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD),
+            liveness_check_timeout=60,
         )
 
     def close(self):

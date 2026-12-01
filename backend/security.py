@@ -63,7 +63,18 @@ def client_ip(request: Request) -> str:
     every request comes from nginx, which puts the real address in X-Real-IP;
     TRUST_PROXY_HEADERS=true says to use it. Never trust it when the API is
     reachable directly, since any client can send that header.
+
+    A hosting provider's proxy names its own header: CLIENT_IP_HEADERS lists
+    them in order of preference (render.yaml: CF-Connecting-IP, set by
+    Cloudflare in front of Render, then X-Forwarded-For). For X-Forwarded-For
+    the first entry is the visitor; a client can prepend a fake one there, so
+    the per-visitor limit is a speed bump and QUERY_LIMIT_GLOBAL_PER_DAY is
+    what caps the LLM spend.
     """
+    for name in filter(None, (h.strip() for h in os.getenv("CLIENT_IP_HEADERS", "").split(","))):
+        value = request.headers.get(name, "").split(",")[0].strip()
+        if value:
+            return value
     if os.getenv("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes"):
         real = request.headers.get("x-real-ip", "").strip()
         if real:
