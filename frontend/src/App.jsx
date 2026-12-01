@@ -5,7 +5,7 @@ import { QueryPanel }     from './QueryPanel'
 import { GraphExplorer }  from './GraphExplorer'
 import { StatsDashboard } from './StatsDashboard'
 import { Icon, Logo }     from './Icon'
-import { activateDomain, currentDomain, loadDomainList } from './domain'
+import { activateDomain, apiUrl, currentDomain, loadDomainList } from './domain'
 
 const PAGES = [
   { id: 'query',  label: 'Ask',       icon: 'ask'    },
@@ -29,7 +29,7 @@ function useBackendStatus() {
     let alive = true
     const check = async () => {
       try {
-        const res  = await fetch('/health')
+        const res  = await fetch(apiUrl('/health'))
         const data = await res.json()
         if (alive) setStatus(data.status === 'ok'
           ? { state: 'ok', version: data.version }

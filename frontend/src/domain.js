@@ -7,6 +7,13 @@
 
 import { setEntityTypes } from './entityTypes'
 
+// Where the API is. Empty (the default) means the same site as the UI: the Vite
+// proxy, nginx, or the API serving the UI itself (Dockerfile.render). Set
+// VITE_API_URL at build time when the UI is hosted elsewhere (e.g. Vercel) and
+// list the UI's address in the API's CORS_ORIGINS.
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+export const apiUrl = (path) => (path.startsWith('/') ? API_BASE + path : path)
+
 const STORAGE_KEY = 'domain'
 
 const readSaved = () => {
@@ -39,12 +46,12 @@ export function apiFetch(url, options = {}) {
   if (current) headers.set('X-Domain', current)
   const method = (options.method || 'GET').toUpperCase()
   if (adminToken && method !== 'GET') headers.set('X-Admin-Token', adminToken)
-  return fetch(url, { ...options, headers })
+  return fetch(apiUrl(url), { ...options, headers })
 }
 
 // POST /admin/check with `token`: true if the server accepts it
 export async function checkAdminToken(token) {
-  const res = await fetch('/admin/check', { method: 'POST', headers: { 'X-Admin-Token': token } })
+  const res = await fetch(apiUrl('/admin/check'), { method: 'POST', headers: { 'X-Admin-Token': token } })
   if (res.status === 401) return false
   if (!res.ok) throw new Error(`/admin/check returned HTTP ${res.status}`)
   return true
@@ -52,7 +59,7 @@ export async function checkAdminToken(token) {
 
 // GET /domains → { default, domains: [{name, title, subject}] }
 export async function loadDomainList() {
-  const res = await fetch('/domains')
+  const res = await fetch(apiUrl('/domains'))
   if (!res.ok) throw new Error(`/domains returned HTTP ${res.status}`)
   return res.json()
 }

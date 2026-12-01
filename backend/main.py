@@ -920,6 +920,34 @@ def graph_stats():
     }
 
 
+# ── Built UI at / (one service for UI and API: Dockerfile.render) ─────────────
+# STATIC_DIR is the frontend's `npm run build` output. Registered last, so every
+# API route above wins; any other GET path gets the file or the app's page.
+
+def serve_frontend(app: FastAPI, static_dir: str) -> bool:
+    """Serve the UI built into `static_dir` at /; False if there is none."""
+    from pathlib import Path
+    from fastapi.responses import FileResponse
+
+    root = Path(static_dir).resolve()
+    if not (root / "index.html").is_file():
+        return False
+    if (root / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        file = (root / path).resolve()
+        if path and file.is_file() and file.is_relative_to(root):
+            return FileResponse(file)
+        return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})
+    return True
+
+
+if os.getenv("STATIC_DIR", "").strip():
+    serve_frontend(app, os.getenv("STATIC_DIR").strip())
+
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
