@@ -304,7 +304,7 @@ ingestion, rewrite on, check off → on, same judges):
 
 * *(Fixed in this fork)* No tests: `test_connection.py` and `test_get_source_map.py`
   are scripts that need a live Neo4j (`pytest` collected 0 tests), and no CI. Now
-  `tests/` has 180 tests and `.github/workflows/ci.yml` runs them.
+  `tests/` has 187 tests and `.github/workflows/ci.yml` runs them.
 * *(Fixed in this fork)* `run_stage1.py --pdf-dir` put all PDFs under one Document,
   so citations named the wrong file (see §2).
 * `requirements.txt` uses only `>=` lower bounds, so a fresh install on 2026-11-18
@@ -536,3 +536,4 @@ are replaced on a switch; `App.jsx` remounts the pages on a switch.
 | Upload size and header checks | `backend/main.py` | Whole upload in memory; extension trusted |
 | Admin token, question limits, CORS setting | `backend/security.py`, `UploadPanel.jsx` | Anyone could delete documents or spend the LLM quota; any site could call the API |
 | Public server setup | `docker-compose.prod.yml`, `deploy/Caddyfile`, `docs/DEPLOY.md` | Only Caddy (80/443) published; HTTPS; databases internal |
+| Small-server models, Render setup | `ingestion/embedder.py` (`MODEL_BACKEND`), `render.yaml`, `Dockerfile.render` | The PyTorch models needed ~3 GB; free hosts give 512 MB |

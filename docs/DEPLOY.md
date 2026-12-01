@@ -5,6 +5,9 @@
 Only ports 80 and 443 are open to the internet; Neo4j, Qdrant and the API are
 reachable only from inside Docker.
 
+For free hosting without a server of your own (Render + Neo4j Aura + Qdrant
+Cloud), see [DEPLOY_RENDER.md](DEPLOY_RENDER.md).
+
 ```
 visitor ──HTTPS──▶ Caddy :443 ──▶ nginx (UI + /api paths) ──▶ FastAPI ──▶ Neo4j, Qdrant
                                                                    └──▶ LLM provider (Groq, …)

@@ -18,3 +18,4 @@ venv/
 .pytest_cache/
 .ruff_cache/
 !.env.example
+!.env.render.example

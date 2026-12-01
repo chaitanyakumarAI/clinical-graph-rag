@@ -10,6 +10,8 @@ venv
 .env
 .env.*
 !.env.example
-frontend
+# Dockerfile.render builds the UI from frontend/; never send local builds or modules
+frontend/node_modules
+frontend/dist
 docs
 *.log

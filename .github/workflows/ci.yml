@@ -80,3 +80,13 @@ jobs:
           docker run --rm -e SITE_ADDRESS=example.com \
             -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.10-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Render image (Dockerfile.render) serves the UI and fits in 512 MB
+        run: |
+          docker build -f Dockerfile.render -t graph-rag-render .
+          docker run -d --name render --memory 512m -e PORT=10000 -p 10000:10000 graph-rag-render
+          for i in $(seq 1 60); do curl -sf localhost:10000/health && break; sleep 2; done
+          curl -sf localhost:10000/ | grep -q '<div id="root">'
+          curl -sf localhost:10000/domains | grep -q '"admin_token_required":false'
+          docker stats --no-stream render
+          docker rm -f render
+          docker run --rm --memory 512m graph-rag-render python deploy/check_light_memory.py

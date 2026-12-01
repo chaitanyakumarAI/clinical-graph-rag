@@ -161,6 +161,12 @@ in [`data/pdfs/TEST_QUESTIONS.md`](data/pdfs/TEST_QUESTIONS.md).
 only ports 80 and 443 open, an admin token for uploads and deletes, and question limits
 per visitor. Step-by-step guide: [docs/DEPLOY.md](docs/DEPLOY.md).
 
+### Option D: Render (free)
+
+`render.yaml` deploys the UI and the API as one Render web service, with Neo4j Aura Free
+and Qdrant Cloud as the databases. Smaller models on ONNX Runtime keep it inside the free
+plan's 512 MB. Guide: [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).
+
 ---
 
 ## Configuration
@@ -179,14 +185,21 @@ All settings live in `.env`. Only the database URLs and one LLM key are required
 | `LLM_MAX_WAIT_SECONDS` | `120` | Longest wait on a 429 before giving up |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `localhost:11434/v1`, `llama3.1:8b` | Local model, no rate limits |
 | `EMBED_MODEL` | `BAAI/bge-base-en-v1.5` | Chunk embeddings |
-| `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3` | Cross-encoder reranker |
+| `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3` | Cross-encoder reranker; `none` turns reranking off |
+| `MODEL_BACKEND` | `sentence-transformers` | `fastembed` runs the models on ONNX Runtime without PyTorch (small servers, `requirements-light.txt`) |
+| `LINKER_MODEL` / `LINKER_THRESHOLD` | `EMBED_MODEL` or `all-MiniLM-L6-v2` / `0.78` | Model and cosine cut-off for linking entity names by meaning |
+| `MODEL_THREADS` / `FASTEMBED_BATCH` | all cores / `2` | CPU threads and batch size for fastembed models |
 | `CYPHER_TIMEOUT_SECONDS` | `10` | Server-side timeout for LLM-generated Cypher |
 | `DOMAIN` | `devices` | Default domain when a request names none (`devices` or `medical`) |
+| `QDRANT_API_KEY` | — | Qdrant Cloud key (a local Qdrant needs none) |
 | `QDRANT_COLLECTION_<DOMAIN>` | from the pack | Override one domain's collection, e.g. `QDRANT_COLLECTION_MEDICAL` |
 | `MAX_UPLOAD_MB` | `50` | Largest PDF `POST /ingest` accepts |
 | `ADMIN_TOKEN` | unset (open) | When set, uploading and deleting documents need the `X-Admin-Token` header; the UI asks for it |
 | `QUERY_LIMIT_PER_MINUTE` / `_PER_DAY` / `_GLOBAL_PER_DAY` | `0` (off) | Questions per visitor (and for everyone together); `429` with `Retry-After` when reached |
 | `TRUST_PROXY_HEADERS` | `false` | Tell visitors apart by nginx's `X-Real-IP`; only behind the bundled proxy |
+| `CLIENT_IP_HEADERS` | — | A hosting provider's visitor-address headers, in order (`render.yaml`: `CF-Connecting-IP,X-Forwarded-For`) |
+| `STATIC_DIR` | — | Serve the built UI from this folder at `/` (`Dockerfile.render`) |
+| `VITE_API_URL` | same site | Frontend build setting: the API's address when the UI is hosted elsewhere (Vercel) |
 | `CORS_ORIGINS` | `localhost:5173,8080` | Other websites allowed to call the API from a browser |
 | `SITE_ADDRESS` | `:80` | Public domain for `docker-compose.prod.yml` (HTTPS via Caddy) |
 | `UMLS_API_KEY` | — | Optional UMLS identifier linking |
@@ -250,7 +263,7 @@ the name of the store and the setting to check.
 
 ```bash
 pip install -r requirements-dev.txt     # light: no torch or models needed
-pytest                                   # 122 unit/API tests, a few seconds, no LLM or database calls
+pytest                                   # 187 unit/API tests, a few seconds, no LLM or database calls
 ```
 
 The LLM is replaced by a fake that returns canned JSON, and the API tests run the real
@@ -303,7 +316,7 @@ focused commits. Design details and trade-offs are in
 
 | Change | Before | After |
 |---|---|---|
-| **Tests + CI** | `pytest` collected 0 tests; no CI | 180 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
+| **Tests + CI** | `pytest` collected 0 tests; no CI | 187 tests (fake LLM, API tests, fake-clock rate limiter, live Neo4j test); GitHub Actions runs them, lints and builds the frontend, and builds the Docker images |
 | **Provenance across documents** (bug) | Ingesting a second PDF **overwrote** `sources` / `chunk_ids` / `pages` on shared nodes and edges; confidence drifted towards the latest PDF | Lists are unioned (plain Cypher, no APOC); confidence is the max; deleting a document removes only its provenance and Evidence |
 | **One Document per PDF in the CLI** (bug) | `run_stage1.py --pdf-dir` put all chunks under one Document named after the first PDF, so facts from the other PDFs were **cited as the wrong file** | Each PDF gets its own Document (sha256 + filename) like `POST /ingest`; already-ingested PDFs are skipped |
 | **Sub-query cleaning** (bug) | One non-string sub-query from the LLM failed validation and discarded the whole rewrite | Bad items are dropped, the rest are kept |
@@ -323,6 +336,7 @@ focused commits. Design details and trade-offs are in
 | **Entity linker** | Short names matched inside longer ones: "ram" → "Quick 30 Program", "led" → "Disabled" | Names of 4 characters or less must match whole words |
 | **Uploads, source map** | Whole upload read into memory, extension trusted; filename map rebuilt on every query | `MAX_UPLOAD_MB` limit (413) and `%PDF` header check; map cached and invalidated on ingest/delete |
 | **Ready for a public server** | Anyone who could reach the API could delete every document or upload PDFs on your LLM quota; CORS allowed any site; the Docker setup published Neo4j and Qdrant (no password) to the network | `ADMIN_TOKEN` for uploads and deletes (the Documents page asks for it), question limits per visitor, `CORS_ORIGINS`; `docker-compose.prod.yml` with Caddy HTTPS and only ports 80/443 open; [deploy guide](docs/DEPLOY.md). CI validates the compose, nginx and Caddy configs |
+| **Free hosting on Render** | Needed ~3 GB of memory (PyTorch models) and four containers | One Render service (`render.yaml`, `Dockerfile.render`) that serves UI and API, Neo4j Aura Free + Qdrant Cloud; `MODEL_BACKEND=fastembed` with small ONNX models peaks at ~440 MB (CI checks it under a 512 MB cap); `run_stage1.py --env-file` loads the cloud databases from your computer using the extraction cache; [guide](docs/DEPLOY_RENDER.md) |
 | **UI redesign** | GitHub-style dark page, emoji icons, everything in one card; graph nodes all the same shape, so 15 types were told apart by colour alone | Light and dark themes (follows the OS, with a toggle); search-first Ask page with the answer beside its sources; full-height graph with one colour-blind-checked colour **and** a shape per entity type, relation names on hover, a details drawer; Documents and Overview pages with tables and sorted bar charts |
 
 ### Measured effect of the completeness check
@@ -387,6 +401,7 @@ run_stage1.py, run_stage2.py   CLI ingestion and enrichment
 Dockerfile, docker-compose.yml, frontend/Dockerfile   Container setup
 docker-compose.prod.yml, deploy/Caddyfile   Public server setup (docs/DEPLOY.md)
 backend/security.py        Admin token, question limits per visitor, CORS origins
+render.yaml, Dockerfile.render, requirements-light.txt   Free Render setup (docs/DEPLOY_RENDER.md)
 STARTUP.md                 Detailed setup, rate-limit tuning and troubleshooting
 ```
 

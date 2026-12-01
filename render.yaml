@@ -1,0 +1,49 @@
+# Render Blueprint: the whole app (UI + API) as one web service.
+# Render dashboard → New → Blueprint → pick this repository. Step-by-step guide,
+# including the free Neo4j Aura and Qdrant Cloud databases: docs/DEPLOY_RENDER.md
+services:
+  - type: web
+    name: graph-rag
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    # free: 512 MB, sleeps after 15 idle minutes (about a minute to wake up).
+    # 0.5c-512mb (Starter) is the same size without sleeping.
+    plan: free
+    region: oregon
+    branch: main
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # ── Databases (from the Neo4j Aura and Qdrant Cloud consoles) ──────────
+      - key: NEO4J_URI          # neo4j+s://xxxxxxxx.databases.neo4j.io
+        sync: false
+      - key: NEO4J_USER         # Aura's user name (usually neo4j or the instance id)
+        sync: false
+      - key: NEO4J_PASSWORD
+        sync: false
+      - key: QDRANT_URL         # https://xxxx.cloud.qdrant.io:6333
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      # ── LLM: one key (GEMINI_API_KEY or OPENAI_API_KEY also work) ──────────
+      - key: GROQ_API_KEY
+        sync: false
+      # ── Protection ─────────────────────────────────────────────────────────
+      # Uploads and deletes need this token; read it in the dashboard
+      # (Environment tab) and enter it on the Documents page.
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: QUERY_LIMIT_PER_MINUTE
+        value: "5"
+      - key: QUERY_LIMIT_PER_DAY
+        value: "50"
+      - key: QUERY_LIMIT_GLOBAL_PER_DAY
+        value: "500"
+      # Cloudflare (in front of Render) sets CF-Connecting-IP; X-Forwarded-For
+      # is the fallback
+      - key: CLIENT_IP_HEADERS
+        value: CF-Connecting-IP,X-Forwarded-For
+      # The UI is served by this service; add a Vercel address here only if
+      # you also host the UI there (docs/DEPLOY_RENDER.md)
+      - key: CORS_ORIGINS
+        value: ""
